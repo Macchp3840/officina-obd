@@ -6,12 +6,18 @@ import java.io.OutputStream
 
 /**
  * Tutto ciò che può uscire verso l'adattatore e l'auto. Sicurezza: solo impostazioni dell'adattatore (AT), letture
- * dello standard OBD2 (servizi 01, 02, 03, 07, 09), una lettura Renault (servizio 22: gasolio iniettato) e l'unica
+ * dello standard OBD2 (servizi 01, 02, 03, 07, 09), due letture Renault (servizio 22: gasolio iniettato e pressione del
+ * turbo), la domanda "che guasti hai?" alle altre centraline Renault (servizio 19, senza aprire sessioni) e l'unica
  * scrittura voluta, 04 = cancella guasti emissioni. Il PID 04 (carico motore) è escluso apposta: è l'unica lettura che,
  * perso il primo byte, diventerebbe quella cancellazione.
  * Restano fuori i servizi che comandano attuatori, cambiano configurazioni o riprogrammano centraline.
  */
-private val ALLOWED = Regex("AT(Z|E0|L0|S0|H1|[ST]P[67]|SH7DF|SH7E0|RV|CAF[01]|CM700|CF[0-7]00|CRA[0-7][0-9A-F]{2}|AR)|01(?!04)[0-9A-F]{2}|02(?!04)[0-9A-F]{2}00|03|07|0902|222809|04")
+/** Guasti confermati, presenti o in attesa di una centralina, con il loro stato. */
+const val UNIT_FAULTS = "1902AF"
+/** Indirizzi delle centraline in [UNITS]; il motore no, per lui c'è il servizio 03. */
+private const val OTHERS = "(740|742|743|744|745|752)"
+
+private val ALLOWED = Regex("AT(Z|E0|L0|S0|H1|[ST]P[67]|SH7DF|SH7E0|(SH|FCSH)$OTHERS|FCSD300000|FCSM[01]|RV|CAF[01]|CM700|CF[0-7]00|CRA[0-7][0-9A-F]{2}|AR)|01(?!04)[0-9A-F]{2}|02(?!04)[0-9A-F]{2}00|03|07|0902|222809|222401|$UNIT_FAULTS|04")
 
 /** Dialogo con l'adattatore: si scrive un comando di testo, si legge fino al ">" . Non è thread-safe. */
 class Elm327(private val input: InputStream, private val output: OutputStream) {
@@ -36,8 +42,11 @@ class Elm327(private val input: InputStream, private val output: OutputStream) {
     var canErrors = 0
         private set
 
-    /** L'auto accetta la lettura Renault del gasolio iniettato (vedi [findInjection]). */
+    /** L'auto accetta la lettura Renault del gasolio iniettato (vedi [findRenault]). */
     var injection = false
+
+    /** L'auto accetta la lettura Renault della pressione del turbo. */
+    var pressure = false
 
     /** Prepara l'adattatore. Lancia IOException se non risponde come un ELM327. */
     fun init() {
@@ -74,19 +83,21 @@ class Elm327(private val input: InputStream, private val output: OutputStream) {
         if (restarted) throw IOException(tr("L'adattatore si è riavviato", "The adapter restarted"))
     }
 
-    fun send(cmd: String, timeoutMs: Long = 10_000): String {
+    /** [unit]: la centralina a cui chiedere i guasti con [UNIT_FAULTS], l'unica domanda che esce verso quelle. */
+    fun send(cmd: String, timeoutMs: Long = 10_000, unit: String? = null): String {
+        require((cmd == UNIT_FAULTS) == (unit != null))
         require(ALLOWED.matches(cmd)) { tr("Comando non ammesso: $cmd", "Command not allowed: $cmd") }
         if (cmd == "ATZ" || cmd == "ATCAF0") unformatted = true
         if (!cmd.startsWith("AT")) {
             if (unformatted) throw IOException(tr("L'adattatore non è pronto per parlare all'auto", "The adapter is not ready to talk to the car"))
             // Le letture Renault vanno solo alla centralina motore, tutto il resto a tutte come vuole lo standard.
-            val to = if (cmd.startsWith("22")) "7E0" else "7DF"
-            if (to != header) { set("ATSH$to"); header = to }
+            val to = unit ?: if (cmd.startsWith("22")) "7E0" else "7DF"
+            if (to != header) set("ATSH$to")
         }
         if (waiting) throw IOException(tr("L'adattatore è fermo sul comando precedente", "The adapter is stuck on the previous command"))
         val leftovers = drain()
         waiting = true
-        if (cmd != "ATZ") checkAlive(leftovers.contains('>'))
+        if (cmd != "ATZ") checkAlive(leftovers.contains('>') || restarted(leftovers))
         output.write("$cmd\r".toByteArray(Charsets.US_ASCII))
         output.flush()
         val reply = StringBuilder()
@@ -104,6 +115,8 @@ class Elm327(private val input: InputStream, private val output: OutputStream) {
                     if (cmd != "ATZ") checkAlive(restarted(reply))
                     waiting = false
                     if (cmd == "ATCAF1" && reply.contains("OK")) unformatted = false
+                    // Si segue qui, non dove si chiede: così nessun comando può partire verso l'indirizzo di prima.
+                    if (cmd.startsWith("ATSH")) header = if (reply.contains("OK")) cmd.drop(4) else ""
                     return reply.toString()
                 }
                 else -> reply.append(b.toChar())
@@ -120,7 +133,7 @@ class Elm327(private val input: InputStream, private val output: OutputStream) {
         if (waiting) throw IOException(tr("L'adattatore è fermo sul comando precedente", "The adapter is stuck on the previous command"))
         val leftovers = drain()
         waiting = true
-        checkAlive(leftovers.contains('>'))
+        checkAlive(leftovers.contains('>') || restarted(leftovers))
         output.write("ATMA\r".toByteArray(Charsets.US_ASCII))
         output.flush()
         val reply = StringBuilder()
@@ -177,12 +190,12 @@ internal fun lines(raw: String) = raw.split('\r', '\n').map { l -> l.filterNot(C
 fun heard(raw: String): Set<String> = lines(raw).mapNotNull { FRAME.matchEntire(it)?.groupValues?.get(1) }.toSet()
 
 /** Ricompone i messaggi ISO-TP per centralina. Un messaggio incompleto viene scartato, mai mostrato a metà. */
-fun parseFrames(raw: String): Map<String, IntArray> {
+fun parseFrames(raw: String, frame: Regex = FRAME): Map<String, IntArray> {
     class Message(val length: Int, val data: MutableList<Int>, var next: Int = 1)
 
     val messages = LinkedHashMap<String, Message>()
     for (line in lines(raw)) {
-        val (ecu, bytes) = FRAME.matchEntire(line)?.destructured ?: continue
+        val (ecu, bytes) = frame.matchEntire(line)?.destructured ?: continue
         val b = bytes.chunked(2).map { it.toInt(16) }
         when (b[0] shr 4) {
             0 -> messages[ecu] = Message(b[0] and 0xF, b.drop(1).toMutableList())

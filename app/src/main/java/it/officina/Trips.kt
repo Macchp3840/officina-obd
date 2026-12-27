@@ -92,6 +92,32 @@ fun Trip.columns(pid: Int, n: Int): List<ClosedFloatingPointRange<Double>?> {
     return out.asList()
 }
 
+/**
+ * Corregge a mano l'Eco di un viaggio intero; null = non si sa. Scrive un file accanto e poi lo scambia, così se qualcosa
+ * va storto il viaggio resta com'era.
+ */
+fun setTripEco(file: File, eco: Boolean?) {
+    val lines = file.readLines()
+    val separator = if (';' in lines.first()) ';' else ','
+    val header = lines.first().split(separator)
+    val column = header.indexOfFirst { it in SENSOR_BY_PID.getValue(ECO).columns }
+    if (column < 0) return
+    val value = when (eco) { true -> "1"; false -> "0"; null -> "" }
+    val copy = File(file.path + ".nuovo")
+    val text = (lines.take(1) + lines.drop(1).map { l ->
+        val cells = l.split(separator)
+        if (cells.size == header.size) cells.toMutableList().also { it[column] = value }.joinToString("$separator") else l
+    }).joinToString("\n", postfix = "\n")
+    try {
+        // Prima sul disco e poi lo scambio: con uno spegnimento in mezzo resta il viaggio di prima.
+        copy.outputStream().use { it.write(text.toByteArray()); it.fd.sync() }
+        if (!copy.renameTo(file)) throw java.io.IOException()
+    } catch (e: java.io.IOException) {
+        copy.delete()
+        throw java.io.IOException(tr("Non riesco a salvare la correzione", "I can't save the correction"), e)
+    }
+}
+
 fun readTrip(file: File): Trip = file.useLines { lines ->
     val rest = lines.iterator()
     val first = if (rest.hasNext()) rest.next() else return@useLines Trip(DoubleArray(0), emptyMap())

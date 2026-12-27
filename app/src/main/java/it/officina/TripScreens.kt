@@ -103,9 +103,12 @@ private fun Figures(vararg figures: Pair<String, String>) {
 fun TripScreen(file: File, close: () -> Unit) {
     val context = LocalContext.current
     val p = palette
-    val trip by produceState<Trip?>(null, file) { value = withContext(Dispatchers.IO) { if (file.exists()) readTrip(file) else Trip(DoubleArray(0), emptyMap()) } }
+    var version by remember { mutableIntStateOf(0) } // dopo una correzione si rilegge
+    val trip by produceState<Trip?>(null, file, version) { value = withContext(Dispatchers.IO) { if (file.exists()) readTrip(file) else Trip(DoubleArray(0), emptyMap()) } }
     var pid by remember { mutableIntStateOf(SPEED) }
     var confirm by remember { mutableStateOf(false) }
+    var fixEco by remember { mutableStateOf(false) }
+    var problem by remember { mutableStateOf<String?>(null) }
     val date = tripDate(file) ?: return
 
     Page({
@@ -129,13 +132,29 @@ fun TripScreen(file: File, close: () -> Unit) {
             val eco = t.ecoShare?.let { "${format(it * 100, 0)}%" } ?: "–"
             Figures(format(use.liters, 2) to tr("litri", "litres"), (use.per100?.let { format(it, 1) } ?: "–") to tr("litri/100 km", "litres/100 km"), eco to tr("in Eco", "in Eco"))
             EcoLines(t.use(true), t.use(false))
+            if (ECO in t.series) Line(tr("Tasto Eco in questo viaggio", "Eco button on this trip"), tr("Correggi", "Correct")) { fixEco = true }
+            problem?.let { Text(it, color = p.alert, style = Small) }
+            Box(Modifier.height(16.dp))
         } else Text(tr("Quest'auto non dichiara il consumo", "This car does not report fuel use"), color = p.secondary, style = Small)
-        val sensors = SENSORS.filter { it.pid != ECO && t.max(it.pid) != null }
+        // Le prime versioni salvavano una pressione impossibile e il turbo sotto zero che ne veniva fuori (vedi [falseManifold]).
+        val sensors = SENSORS.filter { s -> val max = t.max(s.pid); s.pid != ECO && max != null && (s.pid != BOOST || max > 0) && (s.pid != MANIFOLD || max >= LOWEST_DIESEL) }
         val sensor = sensors.firstOrNull { it.pid == pid } ?: sensors.firstOrNull() ?: return@Page
         Chart(t, sensor, date)
         sensors.forEach { s -> Line(s.name, "max ${format(t.max(s.pid)!!, s.decimals)} ${s.unit}", selected = s.pid == sensor.pid) { pid = s.pid } }
     }
 
+    if (fixEco) AlertDialog(
+        onDismissRequest = { fixEco = false },
+        title = { Text(tr("Com'era il tasto Eco?", "How was the Eco button?"), style = Title) },
+        text = {
+            Column {
+                Text(tr("Vale per tutto il viaggio e sostituisce quello registrato. Litri e chilometri non cambiano.", "This applies to the whole trip and replaces what was recorded. Litres and kilometres don't change."), Modifier.padding(bottom = 12.dp), style = Small)
+                for ((name, eco) in listOf(tr("Sempre acceso", "Always on") to true, tr("Sempre spento", "Always off") to false, tr("Non lo so", "I don't know") to null))
+                    Line(name, "") { fixEco = false; problem = runCatching { setTripEco(file, eco) }.exceptionOrNull()?.message; version++ }
+            }
+        },
+        confirmButton = { TextButton({ fixEco = false }) { Text(tr("Annulla", "Cancel"), style = Body) } },
+    )
     if (confirm) AlertDialog(
         onDismissRequest = { confirm = false },
         title = { Text(tr("Eliminare il viaggio?", "Delete the trip?"), style = Title) },

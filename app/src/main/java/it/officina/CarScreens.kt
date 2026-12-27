@@ -1,5 +1,12 @@
 package it.officina
 
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.semantics.heading
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.SearchManager
@@ -62,8 +69,14 @@ import kotlinx.coroutines.withContext
 /** Contenuto che scorre, con l'azione principale sempre raggiungibile in basso. */
 @Composable
 fun Page(action: (@Composable () -> Unit)? = null, content: @Composable ColumnScope.() -> Unit) {
+    val scroll = rememberScrollState()
+    val p = palette
     Column(Modifier.fillMaxSize()) {
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(top = 16.dp, bottom = 16.dp), content = content)
+        Box(Modifier.weight(1f)) {
+            Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(top = 16.dp, bottom = 24.dp), content = content)
+            // Sfuma l'ultima riga quando sotto c'è altro: tagliata di netto sembrava la fine dell'elenco.
+            if (scroll.canScrollForward) Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(48.dp).background(Brush.verticalGradient(listOf(p.background.copy(alpha = 0f), p.background))))
+        }
         if (action != null) Box(Modifier.padding(bottom = 12.dp)) { action() }
     }
 }
@@ -159,18 +172,33 @@ private val SCALES = listOf(
     Range(BATTERY, 10.0, 16.0, 11.8..15.0),
 )
 
+private const val CHOSEN = "inVista"
+
+/** I dati che si vedono in Dal vivo oltre a giri e velocità. Il tasto Eco c'è solo se l'auto ce l'ha: lo dice chi guida. */
+private fun chosen(context: Context): Set<Int> = prefs(context).getStringSet(CHOSEN, null)?.mapNotNull(String::toIntOrNull)?.toSet()
+    ?: (setOf(COOLANT, FUEL, BATTERY) + setOfNotNull(ECO.takeIf { Session.ecoSignal.value != null }))
+
+fun choose(context: Context, pid: Int, on: Boolean): Set<Int> {
+    val next = if (on) chosen(context) + pid else chosen(context) - pid
+    prefs(context).edit().putStringSet(CHOSEN, next.map(Int::toString).toSet()).apply()
+    return next
+}
+
 @Composable
-fun LiveScreen(status: Status, openFaults: () -> Unit, openEco: () -> Unit) {
+fun LiveScreen(status: Status, openFaults: () -> Unit, openData: () -> Unit) {
     val context = LocalContext.current
     val view = LocalView.current
     val p = palette
     val values by Session.values.collectAsState()
     val readiness by Session.readiness.collectAsState()
+    val make by Session.make.collectAsState()
     val since by Session.recordingSince.collectAsState()
     val eco by Session.eco.collectAsState()
     val signal by Session.ecoSignal.collectAsState()
-    val known by Session.ecoKnown.collectAsState()
+    val ecoFailures by Session.ecoFailures.collectAsState()
     val error by Session.error.collectAsState()
+    val shown = remember { chosen(context) }
+    var info by remember { mutableStateOf<Sensor?>(null) }
     DisposableEffect(Unit) {
         view.keepScreenOn = true
         onDispose { view.keepScreenOn = false }
@@ -187,8 +215,13 @@ fun LiveScreen(status: Status, openFaults: () -> Unit, openEco: () -> Unit) {
     }) {
         Row(Modifier.fillMaxWidth()) {
             val silent = status == Status.Silent
-            Text(if (silent) tr("L'auto non risponde, accendi il quadro", "The car does not answer, switch the ignition on") else tr("Auto collegata", "Car connected"), Modifier.weight(1f), if (silent) p.alert else p.secondary, style = Small)
             val r = readiness
+            val car = listOfNotNull(makeName(make), r?.let { if (it.diesel) "diesel" else tr("benzina", "petrol") }).joinToString(", ")
+            Text(
+                if (silent) tr("L'auto non risponde, accendi il quadro", "The car does not answer, switch the ignition on")
+                else if (makeName(make) != null) tr("Collegata: $car", "Connected: $car") else tr("Auto collegata", "Car connected"),
+                Modifier.weight(1f), if (silent) p.alert else p.secondary, style = Small,
+            )
             if (r != null && (r.faultCount > 0 || r.lampOn)) Text(
                 when (r.faultCount) { 0 -> tr("Spia accesa", "Light on"); 1 -> tr("1 guasto", "1 fault"); else -> tr("${r.faultCount} guasti", "${r.faultCount} faults") },
                 Modifier.clickable(role = Role.Button, onClick = openFaults), p.alert, style = Small,
@@ -196,19 +229,75 @@ fun LiveScreen(status: Status, openFaults: () -> Unit, openEco: () -> Unit) {
         }
         error?.let { Text(it, color = p.alert, style = Small) }
         val petrol = readiness?.diesel == false
-        Dial(values[RPM], values[SPEED], if (petrol) 8000 else 6000, if (petrol) 6500 else 5000, Modifier.align(Alignment.CenterHorizontally).widthIn(max = 284.dp).fillMaxWidth().padding(vertical = 8.dp))
-        SCALES.filter { it.pid in values || it.pid != FUEL && it.pid != BOOST }.forEach { Scale(SENSOR_BY_PID.getValue(it.pid), values[it.pid], it.from, it.to, it.normal) }
-        if (FUEL in values) {
-            val answer = if (!known) tr("Non rilevato", "Not detected") else if (eco) tr("Sì", "Yes") else "No"
-            if (signal != null) Line(tr("Tasto Eco dell'auto acceso", "Car's Eco button on"), answer) else Line(tr("Tasto Eco dell'auto acceso", "Car's Eco button on"), answer) { Session.setEco(context, !eco) }
+        val speed = SENSOR_BY_PID.getValue(SPEED)
+        Dial(
+            values[RPM], values[SPEED], if (petrol) 8000 else 6000, if (petrol) 6500 else 5000,
+            Modifier.align(Alignment.CenterHorizontally).widthIn(max = 284.dp).fillMaxWidth().padding(vertical = 8.dp).clip(CircleShape).clickable(role = Role.Button) { info = speed },
+        )
+        for (r in SCALES) if (r.pid in shown && (r.pid in values || values.isEmpty())) SENSOR_BY_PID.getValue(r.pid).let { s -> Scale(s, values[s.pid], r.from, r.to, r.normal) { info = s } }
+        if (ECO in shown) {
+            val name = tr("Tasto Eco", "Eco button")
+            val answer = when (eco) { true -> tr("Acceso", "On"); false -> tr("Spento", "Off"); null -> tr("Non lo so", "Not known") }
+            // Letto dall'auto non si tocca; a mano si dice com'è la spia sul cruscotto.
+            if (signal != null && ecoFailures < MAX_ECO_FAILURES) Line(name, answer) else Line(tr("Tasto Eco, tocca per segnarlo", "Eco button, tap to set it"), answer) { Session.setEco(eco != true) }
         }
-        val shown = SCALES.map { it.pid } + RPM + SPEED
-        SENSORS.filter { it.pid !in shown }.forEach { s -> values[s.pid]?.let { Line(s.name, "${format(it, s.decimals)} ${s.unit}") } }
-        // La prova legge i messaggi a 11 bit: sulle altre auto non si propone.
-        if (signal != null) Line(tr("Riconoscimento automatico Eco", "Automatic Eco detection"), tr("Dimentica", "Forget")) { Session.setEcoSignal(context, null) }
-        else if (FUEL in values && since == null && Session.elm?.protocol == 6) Line(tr("Riconoscimento automatico Eco", "Automatic Eco detection"), tr("Prova guidata", "Guided test"), onClick = openEco)
+        for (s in SENSORS) if (s.pid in shown && s.pid != ECO && SCALES.none { it.pid == s.pid }) values[s.pid]?.let { Line(s.name, "${format(it, s.decimals)} ${s.unit}") { info = s } }
+        Line(tr("Dati da vedere", "Data to show"), tr("Scegli", "Choose"), onClick = openData)
         Line(tr("Adattatore", "Adapter"), tr("Scollega", "Disconnect")) { ObdService.disconnect(context) }
     }
+
+    info?.let { s ->
+        AlertDialog(
+            onDismissRequest = { info = null },
+            title = { Text(s.name, style = Title) },
+            // Dal quadrante si apre la velocità, ma lì ci sono anche i giri.
+            text = { Text(about(s.pid) + if (s.pid == SPEED) "\n\n${SENSOR_BY_PID.getValue(RPM).name}. ${about(RPM)}" else "", style = Small) },
+            confirmButton = { TextButton({ info = null }) { Text(tr("Chiudi", "Close"), style = Body) } },
+        )
+    }
+}
+
+@Composable
+private fun Choice(name: String, value: String?, about: String, on: Boolean, set: (Boolean) -> Unit) {
+    val p = palette
+    Box(Modifier.fillMaxWidth().height(1.dp).background(p.line))
+    Row(Modifier.fillMaxWidth().toggleable(on, role = Role.Switch, onValueChange = set).padding(vertical = 12.dp), Arrangement.spacedBy(16.dp), Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(name + value?.let { ": $it" }.orEmpty(), color = p.primary, style = Body)
+            Text(about, Modifier.padding(top = 4.dp), p.secondary, style = Small)
+        }
+        Switch(on, null, colors = SwitchDefaults.colors(
+            checkedTrackColor = p.primary, checkedThumbColor = p.background, checkedBorderColor = p.primary,
+            uncheckedTrackColor = p.raised, uncheckedThumbColor = p.secondary, uncheckedBorderColor = p.muted,
+        ))
+    }
+}
+
+/** Quali dati mostrare in Dal vivo, ognuno con la sua spiegazione. */
+@Composable
+fun DataScreen(close: () -> Unit, openEco: () -> Unit) {
+    val context = LocalContext.current
+    val values by Session.values.collectAsState()
+    val since by Session.recordingSince.collectAsState()
+    val signal by Session.ecoSignal.collectAsState()
+    var shown by remember { mutableStateOf(chosen(context)) }
+    var forget by remember { mutableStateOf(false) }
+    Page({ Button(tr("Fatto", "Done"), main = true, onClick = close) }) {
+        Heading(tr("Dati da vedere", "Data to show"), tr("Accendi quelli che vuoi in Dal vivo. L'elenco cambia da auto ad auto: ci sono solo i dati che la tua fornisce", "Turn on the ones you want in Live. The list changes from car to car: it only has the data yours provides"))
+        for (s in SENSORS) if (s.pid != RPM && s.pid != SPEED && s.pid != ECO && (s.pid in values || s.pid in shown))
+            Choice(s.name, values[s.pid]?.let { "${format(it, s.decimals)} ${s.unit}" }, about(s.pid), s.pid in shown) { shown = choose(context, s.pid, it) }
+        Choice(tr("Tasto Eco", "Eco button"), null, about(ECO), ECO in shown) { shown = choose(context, ECO, it) }
+        if (ECO in shown) {
+            // La prova legge i messaggi a 11 bit: sulle altre auto non si propone.
+            if (signal != null) Line(tr("L'app lo riconosce da sola", "The app recognises it by itself"), tr("Dimentica", "Forget")) { forget = true }
+            else if (since == null && Session.elm?.protocol == 6) Line(tr("Farlo riconoscere all'app", "Let the app recognise it"), tr("Prova guidata", "Guided test"), onClick = openEco)
+        }
+    }
+    if (forget) Confirm(
+        tr("Dimenticare il tasto Eco?", "Forget the Eco button?"),
+        tr("L'app non saprà più da sola quando l'Eco è acceso. Per farglielo imparare di nuovo servono circa 10 minuti in auto.", "The app will no longer know by itself when Eco is on. Teaching it again takes about 10 minutes in the car."),
+        tr("Dimentica", "Forget"), { forget = false },
+    ) { Session.setEcoSignal(context, null) }
 }
 
 @Composable
@@ -223,6 +312,19 @@ fun FaultsScreen() {
     var problem by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(true) }
     var confirm by remember { mutableStateOf(false) }
+    val make by Session.make.collectAsState()
+    var units by remember { mutableStateOf<List<UnitReport>?>(null) }
+    var unitsProblem by remember { mutableStateOf<String?>(null) }
+    var asking by remember { mutableStateOf<Int?>(null) }
+
+    suspend fun loadUnits() {
+        busy = true
+        unitsProblem = null
+        units = null
+        Session.ask { readUnits(make) { asking = it } }.onSuccess { units = it }.onFailure { unitsProblem = it.message }
+        asking = null
+        busy = false
+    }
 
     suspend fun load() {
         busy = true
@@ -238,15 +340,15 @@ fun FaultsScreen() {
     val found = confirmed.orEmpty().isNotEmpty() || pending.isNotEmpty()
 
     Page({
-        if (!busy && (found || readiness?.lampOn == true)) Button(tr("Cancella guasti", "Clear faults")) { confirm = true }
+        if (!busy && (found || readiness?.lampOn == true)) Button(tr("Cancella guasti del motore", "Clear engine faults")) { confirm = true }
         else Button(if (busy) tr("Leggo la centralina", "Reading the control unit") else tr("Leggi di nuovo", "Read again"), enabled = !busy) { scope.launch { load() } }
     }) {
         val waiting = when (pending.size) { 0 -> null; 1 -> tr("un guasto in attesa", "one pending fault"); else -> tr("${pending.size} guasti in attesa", "${pending.size} pending faults") }
         when {
-            busy && faults == null -> Heading(tr("Leggo i guasti", "Reading faults"), tr("Interrogo tutte le centraline che rispondono", "Asking every control unit that answers"))
+            busy && faults == null -> Heading(tr("Leggo i guasti", "Reading faults"), tr("Chiedo al motore se ha registrato problemi", "Asking the engine whether it recorded any problem"))
             confirmed == null -> Heading(tr("Lettura non riuscita", "Reading failed"), problem ?: tr("L'auto non ha risposto. Accendi il quadro e riprova", "The car did not answer. Switch the ignition on and try again"))
             else -> Heading(
-                if (confirmed.isEmpty() && faults?.partial == true) tr("Lettura incompleta", "Incomplete reading") else when (confirmed.size) { 0 -> tr("Nessun guasto confermato", "No confirmed faults"); 1 -> tr("1 guasto", "1 fault"); else -> tr("${confirmed.size} guasti", "${confirmed.size} faults") },
+                if (confirmed.isEmpty() && faults?.partial == true) tr("Lettura incompleta", "Incomplete reading") else when (confirmed.size) { 0 -> tr("Nessun guasto al motore", "No engine faults"); 1 -> tr("1 guasto al motore", "1 engine fault"); else -> tr("${confirmed.size} guasti al motore", "${confirmed.size} engine faults") },
                 listOfNotNull(
                     when (readiness?.lampOn) { true -> tr("Spia motore accesa", "Engine light on"); false -> tr("Spia motore spenta", "Engine light off"); null -> tr("Stato della spia non letto", "Engine light state not read") },
                     if (faults?.pending == null) tr("guasti in attesa non letti", "pending faults not read") else waiting,
@@ -259,13 +361,54 @@ fun FaultsScreen() {
         confirmed.orEmpty().forEach { f -> FaultItem(f, true, codes[f.code]) { if (freeze?.code == f.code) FreezeBox(freeze) } }
         pending.forEach { FaultItem(it, false, codes[it.code]) {} }
         if (freeze != null && confirmed.orEmpty().none { it.code == freeze.code }) FreezeBox(freeze)
+        if (confirmed == null) return@Page
+
+        Text(tr("Che cosa ho controllato", "What I checked"), Modifier.padding(top = 28.dp, bottom = 8.dp).semantics { heading() }, palette.primary, style = Body)
+        Explained(
+            tr("Motore ed emissioni", "Engine and emissions"), if (faults?.partial == true) tr("Incompleto", "Incomplete") else tr("Letto", "Read"),
+            tr("Iniezione, accensione, turbo, sensori del motore e scarico. È la parte che accende la spia motore.", "Injection, ignition, turbo, engine sensors and exhaust. This is the part that turns on the engine light."),
+        )
+        if (Session.elm?.hasUnits(make) != true) Explained(
+            tr("ABS, airbag, servosterzo e altro", "ABS, airbag, power steering and more"), tr("Non letti", "Not read"),
+            tr("Ogni marca li legge a modo suo. Per ora Officina li conosce solo su molte Renault e Dacia: se si accende una loro spia, serve un'officina vera.", "Each make reads them in its own way. For now Officina only knows them on many Renault and Dacia cars: if one of their lights comes on, you need a real workshop."),
+        ) else {
+            units?.forEach { u ->
+                val list = u.faults
+                Line(u.unit.name, when {
+                    u.reply == Reply.Partial -> tr("Lettura incompleta", "Incomplete reading")
+                    u.reply == Reply.Refused -> tr("Non lo dice", "Won't say")
+                    u.reply == Reply.Silent -> tr("Non risponde", "No answer")
+                    list.isEmpty() -> tr("Nessun guasto", "No faults")
+                    list.size == 1 -> tr("1 guasto", "1 fault")
+                    else -> tr("${list.size} guasti", "${list.size} faults")
+                }, alert = list.isNotEmpty() || u.reply == Reply.Partial)
+                list.forEach { (f, now) -> FaultItem(f, now, codes[f.code.substringBefore('-')], own = true) {} }
+            }
+            if (units.orEmpty().any { it.reply == Reply.Partial }) Text(
+                tr("Dove la lettura è incompleta potrebbero esserci guasti che non vedo. Ricontrolla.", "Where the reading is incomplete there may be faults I can't see. Check again."),
+                Modifier.padding(top = 12.dp), palette.alert, style = Small,
+            )
+            if (units != null) Text(
+                tr("\"Non risponde\" e \"Non lo dice\" non sono guasti: quella centralina manca su quest'auto, oppure vuole uno strumento Renault.", "\"No answer\" and \"Won't say\" are not faults: that control unit is missing on this car, or wants a Renault tool."),
+                Modifier.padding(vertical = 12.dp), palette.secondary, style = Tiny,
+            ) else {
+                val i = asking
+                Explained(
+                    tr("ABS, airbag, servosterzo e altro", "ABS, airbag, power steering and more"), if (i == null) tr("Non ancora letti", "Not read yet") else tr("${i + 1} di ${UNITS.size}", "${i + 1} of ${UNITS.size}"),
+                    if (i != null) tr("Chiedo a: ${UNITS[i].name}", "Asking: ${UNITS[i].name}") else tr("Solo lettura, ad auto ferma e motore spento, con il quadro acceso.", "Read only, with the car stopped, the engine off and the ignition on."),
+                )
+                if (i != null) Progress((i + 1f) / UNITS.size)
+            }
+            unitsProblem?.let { Text(it, Modifier.padding(bottom = 12.dp), palette.alert, style = Small) }
+            if (asking == null) Button(if (units == null) tr("Controlla anche queste", "Check these too") else tr("Ricontrolla", "Check again"), enabled = !busy) { scope.launch { loadUnits() } }
+        }
     }
 
     if (confirm) AlertDialog(
         onDismissRequest = { confirm = false },
-        title = { Text(tr("Cancellare i guasti?", "Clear the faults?"), style = Title) },
+        title = { Text(tr("Cancellare i guasti del motore?", "Clear the engine faults?"), style = Title) },
         text = {
-            Text(tr("Si spegne l'avviso, non si ripara il guasto: se c'è ancora, tornerà. Si perdono anche i dati del motore salvati con il guasto, e i controlli per la revisione ripartono da zero: si completano guidando.\n\nSe l'auto ha perso potenza, fa rumori o la spia lampeggia, falla vedere prima di cancellare. I codici servono al meccanico: fai uno screenshot.", "This turns the warning off, it does not repair the fault: if it is still there, it will come back. You also lose the engine data saved with the fault, and the inspection checks start over: they complete as you drive.\n\nIf the car has lost power, makes noises or the light is flashing, have it looked at before clearing. The mechanic needs the codes: take a screenshot."), style = Small)
+            Text(tr("Vale solo per motore ed emissioni, non per ABS, airbag e altre centraline.\n\nSi spegne l'avviso, non si ripara il guasto: se c'è ancora, tornerà. Si perdono anche i dati del motore salvati con il guasto, e i controlli per la revisione ripartono da zero: si completano guidando.\n\nSe l'auto ha perso potenza, fa rumori o la spia lampeggia, falla vedere prima di cancellare. I codici servono al meccanico: fai uno screenshot.", "This only covers engine and emissions, not ABS, airbag and other control units.\n\nIt turns the warning off, it does not repair the fault: if it is still there, it will come back. You also lose the engine data saved with the fault, and the inspection checks start over: they complete as you drive.\n\nIf the car has lost power, makes noises or the light is flashing, have it looked at before clearing. The mechanic needs the codes: take a screenshot."), style = Small)
         },
         confirmButton = {
             TextButton({
@@ -282,8 +425,9 @@ fun FaultsScreen() {
     )
 }
 
+/** [own]: sta già sotto il nome della sua centralina. */
 @Composable
-private fun FaultItem(fault: Fault, confirmed: Boolean, text: Pair<String, String>?, detail: @Composable () -> Unit) {
+private fun FaultItem(fault: Fault, confirmed: Boolean, text: Pair<String, String>?, own: Boolean = false, detail: @Composable () -> Unit) {
     val context = LocalContext.current
     val p = palette
     Box(Modifier.fillMaxWidth().height(1.dp).background(p.line))
@@ -291,7 +435,7 @@ private fun FaultItem(fault: Fault, confirmed: Boolean, text: Pair<String, Strin
         Row {
             Text(fault.code, Modifier.weight(1f), if (confirmed) p.alert else p.secondary, style = Small)
             // Le centraline diverse da quella motore si nominano solo quando compaiono.
-            Text((if (confirmed) tr("Confermato", "Confirmed") else tr("In attesa", "Pending")) + if (fault.ecu in ENGINE) "" else tr(", centralina ${fault.ecu}", ", control unit ${fault.ecu}"), color = p.secondary, style = Small)
+            Text((if (confirmed) tr("Confermato", "Confirmed") else tr("In attesa", "Pending")) + if (own || fault.ecu in ENGINE) "" else tr(", centralina ${fault.ecu}", ", control unit ${fault.ecu}"), color = p.secondary, style = Small)
         }
         val (italian, english) = text ?: ("" to "")
         val explained = tr(italian, english)
@@ -349,30 +493,34 @@ fun ReadinessScreen() {
     Page({ Button(if (busy) tr("Leggo la centralina", "Reading the control unit") else tr("Leggi di nuovo", "Read again"), enabled = !busy) { scope.launch { load() } } }) {
         val r = readiness
         if (r == null || failed) {
-            if (busy) Heading(tr("Leggo i controlli", "Reading the checks"), tr("Interrogo la centralina motore", "Asking the engine control unit"))
+            if (busy) Heading(tr("Leggo le prove", "Reading the tests"), tr("Interrogo la centralina motore", "Asking the engine control unit"))
             else Heading(tr("Lettura non riuscita", "Reading failed"), tr("L'auto non ha risposto. Accendi il quadro e riprova", "The car did not answer. Switch the ignition on and try again"))
             return@Page
         }
         val missing = r.monitors.count { !it.ready }
         val faulty = r.lampOn || r.faultCount > 0
         Heading(
-            if (faulty || missing > 0) tr("Non ancora pronta", "Not ready yet") else if (r.monitors.isEmpty()) tr("Controlli non dichiarati", "Checks not reported") else tr("Nessun ostacolo", "Nothing in the way"),
+            if (faulty || missing > 0) tr("Non ancora pronta", "Not ready yet") else if (r.monitors.isEmpty()) tr("Prove non dichiarate", "Tests not reported") else tr("Nessun ostacolo", "Nothing in the way"),
             listOfNotNull(
                 if (faulty) tr("Ci sono guasti da risolvere", "There are faults to fix") else null,
-                when (missing) { 0 -> null; 1 -> tr("un controllo da completare", "one check to complete"); else -> tr("$missing controlli da completare", "$missing checks to complete") },
-            ).joinToString(tr(" e ", " and ")).replaceFirstChar(Char::uppercase).ifEmpty { if (r.monitors.isEmpty()) tr("La centralina non dice quali controlli ha finito", "The control unit does not say which checks it has finished") else tr("La centralina non segnala guasti e ha finito i controlli", "The control unit reports no faults and has finished its checks") },
+                when (missing) { 0 -> null; 1 -> tr("una prova da finire", "one test to finish"); else -> tr("$missing prove da finire", "$missing tests to finish") },
+            ).joinToString(tr(" e ", " and ")).replaceFirstChar(Char::uppercase).ifEmpty { if (r.monitors.isEmpty()) tr("La centralina non dice quali prove ha finito", "The control unit does not say which tests it has finished") else tr("La centralina non segnala guasti e ha finito le prove", "The control unit reports no faults and has finished its tests") },
+        )
+        Text(
+            tr("Mentre guidi, la centralina motore prova da sola i pezzi che tengono puliti i gas di scarico. Qui vedi se ha trovato problemi e quali prove ha già finito.", "As you drive, the engine control unit tests by itself the parts that keep the exhaust clean. Here you see whether it found problems and which tests it has finished."),
+            Modifier.padding(bottom = 20.dp), palette.primary, style = Small,
         )
         Line(tr("Spia motore", "Engine light"), if (r.lampOn) tr("Accesa", "On") else tr("Spenta", "Off"), r.lampOn)
         Line(tr("Guasti confermati", "Confirmed faults"), "${r.faultCount}", r.faultCount > 0)
         r.kmWithLamp?.let { if (it > 0) Line(tr("Percorsi con la spia accesa", "Driven with the light on"), "${format(it.toDouble(), 0)} km", true) }
-        r.kmSinceClear?.let { Line(tr("Dall'ultima cancellazione", "Since the last clearing"), "${format(it.toDouble(), 0)} km") }
+        r.kmSinceClear?.let { Line(tr("Strada fatta dall'ultima cancellazione dei guasti", "Driven since the faults were last cleared"), "${format(it.toDouble(), 0)} km") }
         Row(Modifier.padding(top = 24.dp, bottom = 8.dp)) {
-            Text(tr("Controlli della centralina", "Control unit checks"), Modifier.weight(1f), palette.secondary, style = Small)
+            Text(tr("Prove della centralina", "Control unit tests"), Modifier.weight(1f), palette.secondary, style = Small)
             Text(tr("${r.monitors.size - missing} di ${r.monitors.size}", "${r.monitors.size - missing} of ${r.monitors.size}"), color = palette.secondary, style = Small)
         }
-        r.monitors.forEach { Line(it.name, if (it.ready) tr("Completo", "Complete") else tr("Da completare", "To complete"), !it.ready) }
+        r.monitors.forEach { Explained(it.name, if (it.ready) tr("Prova finita", "Test done") else tr("Da finire", "Not finished"), it.about, !it.ready) }
         Text(
-            tr("I controlli mancanti si completano guidando. Questa lettura riguarda solo la centralina motore: freni, luci, gomme e fumi li verifica il centro revisioni.", "Missing checks complete as you drive. This reading only covers the engine control unit: brakes, lights, tyres and emissions are checked by the test centre."),
+            tr("\"Prova finita\" vuol dire che la centralina ha fatto il controllo, non che il pezzo è nuovo. Le prove da finire si completano guidando, di solito in qualche giorno. Freni, luci, gomme e fumi li verifica solo il centro revisioni.", "\"Test done\" means the control unit ran the check, not that the part is new. Unfinished tests complete as you drive, usually within a few days. Brakes, lights, tyres and emissions are only checked by the test centre."),
             Modifier.padding(top = 20.dp), palette.secondary, style = Small,
         )
     }

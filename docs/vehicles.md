@@ -2,7 +2,7 @@
 
 [Versione italiana](veicoli.md)
 
-> **Officina has never been tried on a real car yet, only on a simulated one.** This page says which cars *should* work, based on the law and on what the app can do. It is not a list of tested cars. If you try it, [tell us how it went](#6-tell-us-if-your-car-works-or-not).
+**So far Officina has been tried on one real car.** This page says which cars *should* work, based on the law and on what the app can do. It is not a list of tested cars. If you try it, [tell us how it went](#6-tell-us-if-your-car-works-or-not).
 
 ## 1. Short answer
 
@@ -31,11 +31,12 @@ It does not know CAN at 250 kb/s, K-Line (ISO 9141-2 and KWP2000), J1850, or the
 
 | Function | When it works |
 |---|---|
-| Faults, live data, inspection checks | On compatible cars. Each car decides which values it reports |
+| Engine faults, live data, inspection tests | On compatible cars. Each car decides which values it reports |
+| Faults of ABS, airbag, power steering and more | Only Renault and Dacia with 11-bit addresses: chassis number starting with VF1 or UU1, or not reported on a car with the 1.5 dCi (K9K) engine. Some control units may not answer. New in 0.10, so far only tested with a simulated car |
 | Fuel use, any fuel | If the car reports it (PID 5E) |
 | Fuel use, petrol | Otherwise estimated from the air the engine takes in, if the car reports it (PID 10) |
 | Fuel use, diesel | Otherwise only on Renault cars with the 1.5 dCi (K9K) engine and a chassis number that starts with VF1 or is not reported. Not on other diesels |
-| Guided test for the Eco button | Only on cars with 11-bit addresses whose fuel use can be read |
+| Guided test for the Eco button | Only on cars with 11-bit addresses |
 
 ## 2. What the law says
 
@@ -121,7 +122,7 @@ Both sites sell scanners. "Compatible" there means compatible with *their* scann
 
 | What the app says | What it means |
 |---|---|
-| **Car connected** | It works. Start the engine and check that revs and temperature make sense |
+| **Car connected**, or **Connected:** and the make | It works. Start the engine and check that revs and temperature make sense |
 | **The car does not answer, switch the ignition on** | The adapter is fine, the car is silent. Check the ignition |
 | **The car had been silent for two minutes, so I disconnected to spare the battery.** | With the ignition off, this is normal. If it was on, the car is probably not compatible, or the adapter is faulty |
 | **I can't talk to the car's network. […] this car uses a network Officina does not know.** | If the ignition was on, the car probably uses K-Line, J1850 or CAN at another speed. Don't keep trying. A bad adapter can cause it too |
@@ -137,9 +138,11 @@ These concern a single function. The car is compatible anyway:
 |---|---|---|
 | Faults | **Incomplete reading** | A control unit did not answer in full. Read again |
 | Faults, Inspection | **Reading failed** | The answer did not arrive. Check the ignition and try again |
-| Inspection | **Checks not reported** | The car does not say which checks it has finished |
+| Faults | **No answer** or **Won't say**, next to a control unit | It is not a fault. That control unit is missing on your car, or wants a Renault tool |
+| Faults | **This adapter can't question the other control units. The engine can still be read.** | The limit is the adapter, not the car |
+| Inspection | **Tests not reported** | The car does not say which tests it has finished |
 | Trips | **This car does not report fuel use** | Fuel use can't be read or estimated |
-| Live | No **Automatic Eco detection** line | The car uses 29-bit addresses, or its fuel use can't be read. The line is also hidden while you record a trip |
+| Data to show | Under **Eco button**, turned on, there is no **Let the app recognise it** | The car uses 29-bit addresses. The line is also hidden while you record a trip |
 | Eco test | **Not possible**, **Not found** or **Found, but not usable** | The button can't be recognised. You can still mark Eco by hand |
 
 ## 4. Why there is no table by make
@@ -148,7 +151,7 @@ Because it would mislead you. The make is not enough: year, engine and market ma
 
 For example, klavkarr's customers found ISO 9141 on the 2001 and 2002 [Volkswagen Bora](https://www.klavkarr.com/compatible/volkswagen-borai-60000106), and CAN 11bit 500kb on the [Volkswagen Amarok](https://www.klavkarr.com/compatible/volkswagen-amarock-2h-60000101) from 2010 on. Same make, opposite answers.
 
-We found no official public list of languages by model, only lists from shops. And no car has been tried with Officina yet. When reports arrive, we can make a table of cars that were really tried.
+We found no official public list of languages by model, only lists from shops. And only one car has been tried with Officina. When reports arrive, we can make a table of cars that were really tried.
 
 ## 5. Choosing the adapter
 

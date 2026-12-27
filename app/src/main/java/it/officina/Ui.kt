@@ -1,5 +1,9 @@
 package it.officina
 
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -178,11 +182,11 @@ private fun DrawScope.label(measurer: TextMeasurer, text: String, center: Offset
 
 /** Scala di tacche: stesso segno del quadrante. [normal] = intervallo regolare, null se non esiste una soglia. */
 @Composable
-fun Scale(sensor: Sensor, value: Double?, from: Double, to: Double, normal: ClosedFloatingPointRange<Double>? = null) {
+fun Scale(sensor: Sensor, value: Double?, from: Double, to: Double, normal: ClosedFloatingPointRange<Double>? = null, onClick: () -> Unit) {
     val p = palette
     val now = animated(value, from.toFloat())
     val wrong = value != null && normal != null && value !in normal
-    Column(Modifier.fillMaxWidth().padding(bottom = 12.dp).semantics(mergeDescendants = true) {}) {
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable(role = Role.Button, onClick = onClick).padding(vertical = 6.dp).semantics(mergeDescendants = true) {}) {
         Row(verticalAlignment = Alignment.Bottom) {
             Text(sensor.name, Modifier.weight(1f), p.secondary, style = Small)
             Text(value?.let { format(it, sensor.decimals) } ?: "–", color = if (wrong) p.alert else p.primary, style = Figure)
@@ -200,3 +204,34 @@ fun Scale(sensor: Sensor, value: Double?, from: Double, to: Double, normal: Clos
         }
     }
 }
+
+/** Avanzamento da 0 a 1, con le stesse tacche delle scale. */
+@Composable
+fun Progress(done: Float) {
+    val p = palette
+    val now = animated(done.toDouble(), 0f)
+    Canvas(Modifier.fillMaxWidth().padding(top = 20.dp).height(10.dp).semantics { progressBarRangeInfo = ProgressBarRangeInfo(done, 0f..1f) }) {
+        val n = (size.width / 6.dp.toPx()).toInt()
+        for (i in 0..n) {
+            val x = 1.dp.toPx() + (size.width - 2.dp.toPx()) * i / n
+            drawLine(if (i <= now * n && now > 0) p.primary else p.off, Offset(x, 0f), Offset(x, size.height), 2.dp.toPx())
+        }
+    }
+}
+
+/** Voce con la spiegazione sotto. */
+@Composable
+fun Explained(name: String, value: String, about: String, alert: Boolean = false) {
+    Line(name, value, alert)
+    Text(about, Modifier.padding(bottom = 12.dp), palette.secondary, style = Tiny)
+}
+
+/** Conferma con due scelte; [yes] in arancione perché non si torna indietro. */
+@Composable
+fun Confirm(title: String, text: String, yes: String, close: () -> Unit, action: () -> Unit) = AlertDialog(
+    onDismissRequest = close,
+    title = { Text(title, style = Title) },
+    text = { Text(text, style = Small) },
+    confirmButton = { TextButton({ close(); action() }) { Text(yes, color = palette.alert, style = Body) } },
+    dismissButton = { TextButton(close) { Text(tr("Annulla", "Cancel"), style = Body) } },
+)

@@ -62,6 +62,27 @@ class TripsTest {
         assertEquals(null, readTrip(never.file).ecoShare)
     }
 
+    @Test fun `l'Eco di un viaggio si corregge senza toccare il resto`() {
+        for (locale in listOf(Locale.ITALY, Locale.UK)) {
+            Locale.setDefault(locale)
+            val w = TripWriter(tmp.root, listOf(SPEED, FUEL, ECO).map(SENSOR_BY_PID::getValue), when_)
+            for (s in 0..100 step 5) w.row(s * 1000L, mapOf(SPEED to 60.0, FUEL to 3.5, ECO to if (s < 50) 0.0 else 1.0))
+            w.close()
+            w.file.appendText("100") // riga tagliata a metà
+            val before = readTrip(w.file)
+            setTripEco(w.file, true)
+            assertEquals(1.0, readTrip(w.file).ecoShare!!, 0.0)
+            assertEquals(before.use().liters, readTrip(w.file).use().liters, 0.0)
+            assertEquals(before.km, readTrip(w.file).km, 0.0)
+            assertEquals(before.seconds.toList(), readTrip(w.file).seconds.toList())
+            setTripEco(w.file, null)
+            assertEquals(null, readTrip(w.file).ecoShare)
+            setTripEco(w.file, false)
+            assertEquals(0.0, readTrip(w.file).ecoShare!!, 0.0)
+            assertEquals(1, tmp.root.listFiles()!!.size)
+        }
+    }
+
     @Test fun `senza dato di consumo non inventa litri`() {
         val w = TripWriter(tmp.root, listOf(SPEED).map(SENSOR_BY_PID::getValue), when_)
         w.row(0, mapOf(SPEED to 60.0)); w.row(5000, mapOf(SPEED to 60.0)); w.close()

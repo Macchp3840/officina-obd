@@ -2,7 +2,7 @@
 
 [English version](vehicles.md)
 
-> **Officina non è ancora mai stata provata su un'auto vera, solo su una simulata.** Questa pagina dice quali auto *dovrebbero* funzionare, in base alla legge e a quello che l'app sa fare. Non è un elenco di auto provate. Se la provi, [raccontaci com'è andata](#6-dicci-se-la-tua-auto-funziona-o-no).
+**Finora Officina è stata provata su una sola auto vera.** Questa pagina dice quali auto *dovrebbero* funzionare, in base alla legge e a quello che l'app sa fare. Non è un elenco di auto provate. Se la provi, [raccontaci com'è andata](#6-dicci-se-la-tua-auto-funziona-o-no).
 
 ## 1. Risposta breve
 
@@ -31,11 +31,12 @@ Non conosce il CAN a 250 kb/s, la K-Line (ISO 9141-2 e KWP2000), il J1850 e i da
 
 | Funzione | Quando c'è |
 |---|---|
-| Guasti, dati dal vivo, controlli per la revisione | Sulle auto compatibili. Ogni auto decide quali valori dichiarare |
+| Guasti del motore, dati dal vivo, prove per la revisione | Sulle auto compatibili. Ogni auto decide quali valori dichiarare |
+| Guasti di ABS, airbag, servosterzo e altro | Solo Renault e Dacia con indirizzi a 11 bit: telaio che inizia con VF1 o UU1, oppure telaio non dichiarato e motore 1.5 dCi (K9K). Alcune centraline possono non rispondere. È una novità della 0.10, per ora provata solo con un'auto simulata |
 | Consumo, con qualsiasi carburante | Se l'auto lo dichiara (PID 5E) |
 | Consumo, benzina | Altrimenti è stimato dall'aria che entra nel motore, se l'auto la dichiara (PID 10) |
 | Consumo, diesel | Altrimenti solo sulle Renault con motore 1.5 dCi (K9K) e numero di telaio che inizia con VF1 o non è dichiarato. Sugli altri diesel non c'è |
-| Prova guidata per il tasto Eco | Solo sulle auto con indirizzi a 11 bit di cui si legge il consumo |
+| Prova guidata per il tasto Eco | Solo sulle auto con indirizzi a 11 bit |
 
 ## 2. Che cosa dice la legge
 
@@ -121,7 +122,7 @@ Tutti e due i siti vendono strumenti di diagnosi. "Compatibile" lì vuol dire co
 
 | Che cosa dice l'app | Che cosa significa |
 |---|---|
-| **Auto collegata** | Funziona. Avvia il motore e controlla che giri e temperatura abbiano senso |
+| **Auto collegata**, oppure **Collegata:** e la marca | Funziona. Avvia il motore e controlla che giri e temperatura abbiano senso |
 | **L'auto non risponde, accendi il quadro** | L'adattatore va bene, l'auto tace. Controlla il quadro |
 | **L'auto non rispondeva da due minuti: mi sono scollegato per non consumare la batteria.** | A quadro spento è normale. Se era acceso, l'auto probabilmente non è compatibile, o l'adattatore è difettoso |
 | **Non riesco a parlare con la rete dell'auto. […] quest'auto usa una rete che Officina non conosce.** | Se il quadro era acceso, l'auto probabilmente usa K-Line, J1850 o un CAN a un'altra velocità. Non insistere. Può dipendere anche da un cattivo adattatore |
@@ -137,9 +138,11 @@ Questi riguardano una sola funzione. L'auto è comunque compatibile:
 |---|---|---|
 | Guasti | **Lettura incompleta** | Una centralina non ha risposto per intero. Leggi di nuovo |
 | Guasti, Revisione | **Lettura non riuscita** | La risposta non è arrivata. Controlla il quadro e riprova |
-| Revisione | **Controlli non dichiarati** | L'auto non dice quali controlli ha finito |
+| Guasti | **Non risponde** o **Non lo dice**, accanto a una centralina | Non è un guasto. Quella centralina manca sulla tua auto, o vuole uno strumento Renault |
+| Guasti | **Questo adattatore non sa interrogare le altre centraline. Il motore si legge lo stesso.** | Il limite è dell'adattatore, non dell'auto |
+| Revisione | **Prove non dichiarate** | L'auto non dice quali prove ha finito |
 | Viaggi | **Quest'auto non dichiara il consumo** | Il consumo non si può né leggere né stimare |
-| Dal vivo | Manca la riga **Riconoscimento automatico Eco** | L'auto usa indirizzi a 29 bit, o non se ne legge il consumo. La riga è nascosta anche mentre registri un viaggio |
+| Dati da vedere | Sotto **Tasto Eco**, acceso, manca **Farlo riconoscere all'app** | L'auto usa indirizzi a 29 bit. La riga è nascosta anche mentre registri un viaggio |
 | Prova Eco | **Non si può**, **Non trovato** o **Trovato, ma non basta** | Il tasto non si può riconoscere. Puoi sempre segnare l'Eco a mano |
 
 ## 4. Perché non c'è una tabella per marca
@@ -148,7 +151,7 @@ Perché ti porterebbe fuori strada. La marca non basta: contano anno, motore e m
 
 Per esempio, i clienti di klavkarr hanno trovato ISO 9141 sulla [Volkswagen Bora](https://www.klavkarr.com/compatible/volkswagen-borai-60000106) del 2001 e del 2002, e CAN 11bit 500kb sulla [Volkswagen Amarok](https://www.klavkarr.com/compatible/volkswagen-amarock-2h-60000101) dal 2010 in poi. Stessa marca, risposte opposte.
 
-Non abbiamo trovato un elenco pubblico e ufficiale delle lingue per modello, solo elenchi di negozi. E nessuna auto è stata ancora provata con Officina. Quando arriveranno le segnalazioni, potremo fare una tabella di auto provate davvero.
+Non abbiamo trovato un elenco pubblico e ufficiale delle lingue per modello, solo elenchi di negozi. E con Officina è stata provata una sola auto. Quando arriveranno le segnalazioni, potremo fare una tabella di auto provate davvero.
 
 ## 5. Scegliere l'adattatore
 

@@ -20,19 +20,16 @@ Niente pubblicità, niente account, niente abbonamento, nemmeno l'accesso a Inte
 
 <p align="center"><sub>Schermate vere dell'app, con i dati di un'auto simulata.</sub></p>
 
-> [!WARNING]
-> **Sperimentale: la versione 0.9 non è mai stata provata su un'auto vera.** Supera i suoi test automatici e funziona con un'auto simulata, niente di più. Se la provi, comincia ad auto parcheggiata e [raccontaci com'è andata](docs/veicoli.md#6-dicci-se-la-tua-auto-funziona-o-no).
-
 ## Che cosa fa
 
 | | |
 |---|---|
-| **Dal vivo** | Giri, velocità, turbo, temperature, batteria, consumo istantaneo. Turbo, consumo e i valori minori compaiono solo se la tua auto li dichiara. |
-| **Guasti** | Confermati e in attesa, da tutte le centraline che rispondono, con la spiegazione e i dati del motore salvati quando è comparso il guasto. 9.341 codici in inglese, 8.271 anche in italiano. |
-| **Cancella guasti** | Spegne la spia motore, solo a motore spento e auto ferma, dopo averti detto che cosa perdi. |
+| **Dal vivo** | Giri, velocità e i dati che scegli tu: temperature, batteria, consumo istantaneo, turbo e altri. Ognuno ha la sua spiegazione: che cos'è e, dove serve, quali valori sono normali. Ci sono solo quelli che la tua auto fornisce. |
+| **Guasti** | Motore ed emissioni: confermati e in attesa, con la spiegazione e i dati del motore salvati quando è comparso il guasto. 9.341 codici in inglese, 8.271 anche in italiano. Su molte Renault e Dacia chiede i guasti anche ad ABS, airbag, servosterzo, luci, cruscotto e climatizzatore. |
+| **Cancella guasti** | Spegne la spia motore, solo a motore spento e auto ferma, dopo averti detto che cosa perdi. Non tocca ABS, airbag e altre centraline. |
 | **Viaggi** | Litri consumati da A a B, l/100 km, quota di viaggio in Eco, grafici. Si esportano in un file per il foglio di calcolo. |
-| **Revisione** | Spia motore, guasti e controlli ancora da completare, prima di andare al centro revisioni. |
-| **Tasto Eco** | Lo segni con un tocco, oppure fai una prova guidata che cerca il segnale, così l'app segue il tasto da sola. |
+| **Revisione** | Spia motore, guasti e prove che la centralina deve ancora finire, spiegate una per una, prima di andare al centro revisioni. |
+| **Tasto Eco** | Lo segni con un tocco, oppure fai una prova guidata che cerca il segnale, così l'app segue il tasto da sola. Se sbagli, si corregge anche a viaggio finito. |
 
 Parla italiano e inglese, e segue il tema chiaro o scuro del telefono.
 
@@ -46,7 +43,7 @@ Officina conosce una delle "lingue" usate sulla presa di diagnosi: il **CAN a 50
 | **Forse** | Benzina dal 2001, diesel dal 2004 | Dal 2003 al 2007, dal 2023 al 2026 |
 | **No** | Auto più vecchie, elettriche | Prima del 2003, dal 2027, elettriche |
 
-Sono date ricavate dalla legge, non auto provate da noi. **[Come capirlo in 5 minuti](docs/veicoli.md#3-come-capirlo-in-5-minuti)** spiega dov'è la presa, quali contatti guardare, dove cercare il tuo modello e che cosa significa ogni messaggio dell'app.
+Sono date ricavate dalla legge: per ora l'app è stata provata su una sola auto vera. **[Come capirlo in 5 minuti](docs/veicoli.md#3-come-capirlo-in-5-minuti)** spiega dov'è la presa, quali contatti guardare, dove cercare il tuo modello e che cosa significa ogni messaggio dell'app.
 
 **Servono anche** un telefono Android (versione 8 o successiva) e un adattatore ELM327 con **Bluetooth classico**. Quelli solo Bluetooth LE, Wi-Fi o USB non funzionano. Per iPhone l'app non esiste. [Come sceglierlo e riconoscere un clone scadente](docs/veicoli.md#5-scegliere-ladattatore).
 
@@ -66,21 +63,23 @@ Un'auto non è un giocattolo, quindi l'app ha un breve elenco di comandi permess
 
 | Richiesta | Che cosa fa | Cambia qualcosa nell'auto? |
 |---|---|---|
-| `01` | Valori dal vivo e controlli | No |
+| `01` | Valori dal vivo e prove della centralina | No |
 | `02` | Dati del motore salvati con un guasto | No |
 | `03`, `07` | Guasti confermati e in attesa | No |
 | `09 02` | Numero di telaio, usato solo per riconoscere la marca. Mai mostrato, mai salvato | No |
 | `22 2809` | Gasolio iniettato. Chiesto solo ai diesel Renault e a quelli che non dichiarano il telaio | No |
+| `22 2401` | Pressione del turbo. Chiesta agli stessi diesel | No |
+| `19 02 AF` | Guasti di ABS, airbag, servosterzo, luci, cruscotto e climatizzatore. Solo su Renault e Dacia, oppure se l'auto non dichiara il telaio ma risponde a una delle due letture qui sopra. Solo se lo chiedi tu, ad auto ferma e motore spento. Una domanda a testa, senza aprire una sessione di diagnosi | No |
 | Ascolto | Prova Eco, e poi il tasto Eco se la prova lo trova: sente quello che le centraline si dicono già da sole | No |
 | **`04`** | **Cancella i guasti** | **Sì**, solo se confermi tu |
 
 - **Non scrive mai impostazioni**, non azzera i tagliandi e non forza la rigenerazione del FAP.
 - **La cancellazione è protetta.** L'app legge prima giri e velocità. Se uno dei due non è zero, o non si riesce a leggere, non cancella.
-- **Cancellare non ripara.** Se il guasto c'è ancora, torna. In più perdi i dati del motore salvati, e i controlli per la revisione ripartono da zero.
+- **Cancellare non ripara.** Se il guasto c'è ancora, torna. In più perdi i dati del motore salvati, e le prove della centralina ripartono da zero.
 - **Un valore manca di proposito: il carico motore.** La sua richiesta è `01 04`. Se un adattatore scadente perdesse il primo byte, all'auto potrebbe arrivare `04`, cioè cancella i guasti. Nessuno strumento vale questo rischio, quindi l'app non può chiederlo.
 - **Lascia dormire l'auto.** Si scollega dopo 2 minuti di silenzio, o 10 minuti a motore spento.
 
-Un'app OBD mostra quello che l'auto dichiara. Non sostituisce un meccanico, e non dice niente su freni, gomme o sterzo.
+Un'app OBD mostra quello che l'auto dichiara. Non sostituisce un meccanico, e non sa se freni, gomme e sterzo sono consumati.
 
 ## Come si calcola il consumo
 
@@ -88,7 +87,7 @@ In quest'ordine, secondo quello che offre la tua auto:
 
 1. **L'auto lo dichiara** (`01 5E`): l'app usa quel valore.
 2. **Diesel Renault 1.5 dCi (K9K), telaio che inizia con VF1 o non dichiarato:** gasolio iniettato a ogni colpo × giri.
-3. **Benzina:** stimato dall'aria che entra nel motore.
+3. **Benzina:** stimato dall'aria che entra nel motore, se l'auto la dichiara.
 4. **Altri diesel:** nessun numero. La stima dall'aria sarebbe sbagliata, perché un diesel lavora con un eccesso d'aria variabile.
 
 I calcoli sono provati, la precisione su strada no: nessuno li ha ancora confrontati con la pompa di benzina. Per confrontare Eco acceso e spento, fai la stessa strada nei due modi. Un viaggio in autostrada e uno in città non dimostrano niente.
@@ -129,7 +128,8 @@ La cosa più utile è una segnalazione: **[ha funzionato con la tua auto?](https
 Officina è software libero con licenza [GNU GPL 3.0](LICENSE): usala, studiala, modificala e, se distribuisci la tua versione, lasciala aperta. Non c'è alcuna garanzia.
 
 - Codici di guasto: [dtc-database](https://github.com/Wal33D/dtc-database) di Wal33D, MIT. La traduzione italiana è fatta per questo progetto.
-- Lettura del consumo sul 1.5 dCi: [k9k_pids](https://github.com/MeganeClubUkraine/k9k_pids) di Megane Club Ukraine, MIT.
+- Lettura di consumo e turbo sul 1.5 dCi: [k9k_pids](https://github.com/MeganeClubUkraine/k9k_pids) di Megane Club Ukraine, MIT.
+- Indirizzi delle altre centraline Renault e Dacia: [ddt4all](https://github.com/cedricp/ddt4all), GPL 3.0.
 - Carattere: [B612](https://github.com/polarsys/b612), disegnato per gli schermi delle cabine di pilotaggio, SIL OFL 1.1.
 
 L'idea di cercare il tasto Eco tra i messaggi dell'auto viene da [CanZE](https://github.com/fesch/CanZE).

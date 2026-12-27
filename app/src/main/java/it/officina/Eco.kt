@@ -1,5 +1,6 @@
 package it.officina
 
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -46,13 +47,14 @@ private fun merge(a: String, b: String) = if (a.length != b.length) maxOf(a, b, 
  * Ripassa [passes] volte a distanza di secondi: contatori e misure lente sembrano fermi in un ascolto solo.
  * Non trasmette niente all'auto. Alla fine riporta l'adattatore alle letture normali.
  */
-fun Elm327.snapshot(ids: Collection<String>? = null, passes: Int = 2, quietMs: Long = 400, go: () -> Boolean = { true }): Map<String, String> {
+fun Elm327.snapshot(ids: Collection<String>? = null, passes: Int = 2, quietMs: Long = 400, progress: (Float) -> Unit = {}, go: () -> Boolean = { true }): Map<String, String> {
     check(protocol == 6) { tr("La prova Eco funziona solo sulle auto con messaggi a 11 bit", "The Eco test only works on cars with 11-bit messages") }
     try {
         set("ATCAF0")
         val wanted = ids ?: buildSet {
             set("ATCM700")
             for (group in 0..7) {
+                progress(group / 8f * SEARCH)
                 set("ATCF${group}00")
                 var nothingNew = 0
                 for (turn in 0 until 15) {
@@ -63,11 +65,14 @@ fun Elm327.snapshot(ids: Collection<String>? = null, passes: Int = 2, quietMs: L
                 }
             }
         }
+        val from = if (ids == null) SEARCH else 0f
+        val list = wanted.distinct().sorted()
         return buildMap {
             repeat(passes) { pass ->
                 val start = System.nanoTime()
-                for (id in wanted.distinct().sorted()) {
+                for ((i, id) in list.withIndex()) {
                     if (!go()) return@buildMap
+                    progress(from + (1 - from) * (pass * list.size + i) / (passes * list.size))
                     set("ATCRA$id")
                     // Alcuni messaggi passano una volta al secondo: tre volte la pausa bastano a sentirli.
                     steadyBits(listen(quietMs * 3, 4))[id]?.let { put(id, get(id)?.let { before -> merge(before, it) } ?: it) }
@@ -81,6 +86,9 @@ fun Elm327.snapshot(ids: Collection<String>? = null, passes: Int = 2, quietMs: L
         use(6)
     }
 }
+
+/** Quanta parte del primo ascolto se ne va a scoprire quali messaggi esistono. */
+private const val SEARCH = 0.3f
 
 /** I bit fermi in entrambe le fotografie ma con valore opposto. */
 fun ecoCandidates(off: Map<String, String>, on: Map<String, String>): List<EcoSignal> = off.flatMap { (id, a) ->
@@ -110,9 +118,9 @@ private const val ENOUGH = 6
 private const val MOST = 8
 
 private fun instruction(step: Int) = when {
-    step == 0 -> tr("Ferma l'auto in un posto sicuro e tira il freno a mano. La spia ECO sul cruscotto deve essere spenta.", "Park somewhere safe and pull the handbrake. The ECO light on the dashboard must be off.")
-    step % 2 == 1 -> tr("Premi il tasto Eco: la spia ECO deve accendersi.", "Press the Eco button: the ECO light must come on.")
-    else -> tr("Premi di nuovo il tasto: la spia ECO deve spegnersi.", "Press the button again: the ECO light must go off.")
+    step == 0 -> tr("1. Ferma l'auto all'aperto, in folle e con il freno a mano tirato.\n2. Lascia il motore acceso e disattiva lo Stop&Start, se c'è.\n3. Controlla che la spia ECO sul cruscotto sia spenta.", "1. Stop the car outdoors, in neutral, with the handbrake on.\n2. Keep the engine running and turn Stop&Start off, if there is one.\n3. Check that the ECO light on the dashboard is off.")
+    step % 2 == 1 -> tr("Premi il tasto Eco. Quando la spia ECO si accende, tocca il pulsante qui sotto.", "Press the Eco button. When the ECO light comes on, tap the button below.")
+    else -> tr("Premi di nuovo il tasto Eco. Quando la spia ECO si spegne, tocca il pulsante qui sotto.", "Press the Eco button again. When the ECO light goes off, tap the button below.")
 }
 
 @Composable
@@ -127,20 +135,22 @@ fun EcoScreen(close: () -> Unit) {
     var off by remember { mutableStateOf(emptyMap<String, String>()) }
     var candidates by remember { mutableStateOf(emptyList<EcoSignal>()) }
     var problem by remember { mutableStateOf<String?>(null) }
+    var done by remember { mutableFloatStateOf(0f) }
 
     fun listen() = scope.launch {
         busy = true
+        done = 0f
         problem = null
         Session.ask {
             // Si controlla a ogni passo: la prova chiede di guardare il cruscotto e premere tasti.
             if (read(SENSOR_BY_PID.getValue(SPEED)) != 0.0) tr("La prova si fa solo ad auto ferma, e la velocità non risulta zero.", "This test only runs with the car stopped, and the speed does not read zero.") else {
                 val eco = step % 2 == 1
-                val bits = snapshot(when (step) { 0 -> null; 1 -> off.keys; else -> candidates.map { it.id } }, if (step < 2) 2 else 4, go = go::get)
+                val bits = snapshot(when (step) { 0 -> null; 1 -> off.keys; else -> candidates.map { it.id } }, if (step < 2) 2 else 4, progress = { done = it }, go = go::get)
                 if (step == 0) off = bits
                 else candidates = if (step == 1) ecoCandidates(off, bits) else candidates.confirmedBy(bits, eco)
                 if (go.get()) when {
-                    off.isEmpty() -> end = tr("Non si può", "Not possible") to tr("Dalla presa di quest'auto non passano i messaggi tra le centraline. L'Eco si segna a mano in Dal vivo.", "This car's socket does not carry the messages between control units. Mark Eco by hand in Live.")
-                    step > 0 && candidates.isEmpty() -> end = tr("Non trovato", "Not found") to tr("Nessun messaggio segue il tasto Eco. Puoi ripetere la prova, oppure segnarlo a mano in Dal vivo.", "No message follows the Eco button. You can repeat the test, or mark it by hand in Live.")
+                    off.isEmpty() -> end = tr("Non si può", "Not possible") to tr("Su quest'auto il segnale del tasto Eco non arriva alla presa di diagnosi. Puoi segnarlo a mano in Dal vivo.", "On this car the Eco button signal does not reach the diagnostic socket. You can mark it by hand in Live.")
+                    step > 0 && candidates.isEmpty() -> end = tr("Non trovato", "Not found") to tr("Nessun segnale cambia insieme al tasto Eco. Se durante l'ascolto hai toccato qualcosa, ripeti la prova. Altrimenti segnalo a mano in Dal vivo.", "No signal changes together with the Eco button. If you touched anything while the app was listening, repeat the test. Otherwise mark it by hand in Live.")
                     // Si finisce sempre con Eco acceso, così l'ultima verifica ha un valore certo da ritrovare.
                     !eco || step + 1 < ENOUGH || step + 1 < MOST && candidates.distinctBy { it.id }.size > 1 -> step++
                     else -> {
@@ -149,8 +159,9 @@ fun EcoScreen(close: () -> Unit) {
                         val signal = candidates.groupBy { it.id }.values.sortedBy { it.size }.flatten().firstOrNull { readEco(it) == true }
                         end = if (signal != null && supportedPids().isNotEmpty()) {
                             Session.setEcoSignal(context, signal)
-                            tr("Trovato", "Found") to tr("Il tasto Eco si legge nel messaggio ${signal.id}. Controlla che in Dal vivo segua la spia ECO, e in marcia fallo guardare a un passeggero. Se sbaglia, tocca Dimentica.", "The Eco button shows in message ${signal.id}. Check in Live that it follows the ECO light, and let a passenger check it while driving. If it gets it wrong, tap Forget.")
-                        } else tr("Trovato, ma non basta", "Found, but not usable") to tr("Il segnale c'è, però l'adattatore non riesce ad ascoltarlo insieme agli altri dati. L'Eco si segna a mano in Dal vivo.", "The signal is there, but the adapter can't listen to it along with the other data. Mark Eco by hand in Live.")
+                            choose(context, ECO, true)
+                            tr("Trovato", "Found") to tr("Da ora l'app sa da sola se l'Eco è acceso. In Dal vivo può cambiare qualche secondo dopo la spia: è normale.\n\nSegnale trovato: messaggio ${signal.id}.", "From now on the app knows by itself whether Eco is on. In Live it can change a few seconds after the light: this is normal.\n\nSignal found: message ${signal.id}.")
+                        } else tr("Trovato, ma non basta", "Found, but not usable") to tr("Il segnale c'è, ma questo adattatore non riesce a seguirlo mentre legge gli altri dati. Puoi segnarlo a mano in Dal vivo.", "The signal is there, but this adapter can't follow it while reading the other data. You can mark it by hand in Live.")
                     }
                 }
                 null
@@ -162,15 +173,24 @@ fun EcoScreen(close: () -> Unit) {
     val result = end
     Page({
         if (result != null) Button(tr("Torna a Dal vivo", "Back to Live"), main = true, onClick = close)
-        else Button(if (busy) tr("Ascolto, lascia tutto così", "Listening, leave everything as is") else if (step % 2 == 1) tr("La spia è accesa, ascolta", "The light is on, listen") else tr("La spia è spenta, ascolta", "The light is off, listen"), main = true, enabled = !busy) { listen() }
+        else Button(
+            if (busy) tr("Ascolto, ${(done * 100).toInt()}%", "Listening, ${(done * 100).toInt()}%")
+            else if (step % 2 == 1) tr("La spia ECO è accesa", "The ECO light is on")
+            else if (step == 0) tr("È tutto pronto, la spia è spenta", "All set, the light is off") else tr("La spia ECO è spenta", "The ECO light is off"),
+            main = true, enabled = !busy,
+        ) { listen() }
     }) {
         if (result != null) {
             Heading(result.first, result.second)
             return@Page
         }
-        Heading(tr("Riconosci l'Eco", "Recognise Eco"), if (step < ENOUGH) tr("Passo ${step + 1} di $ENOUGH", "Step ${step + 1} of $ENOUGH") else tr("Passo ${step + 1}, seguono il tasto più messaggi: ne serve ancora qualcuno", "Step ${step + 1}, several messages follow the button: a few more are needed"))
-        Text(if (busy) tr("Può servire un minuto. Non toccare il tasto Eco e non muovere l'auto.", "This can take a minute. Don't touch the Eco button and don't move the car.") else instruction(step), color = palette.primary, style = Body)
+        Heading(tr("Trova il tasto Eco", "Find the Eco button"), if (step < ENOUGH) tr("Passo ${step + 1} di $ENOUGH", "Step ${step + 1} of $ENOUGH") else tr("Passo ${step + 1}, un controllo in più per essere sicuri", "Step ${step + 1}, one more check to be sure"))
+        if (step == 0 && !busy) Text(tr("L'app cerca il segnale del tasto Eco tra quelli che l'auto si scambia da sola. Ti farà premere il tasto più volte e ogni volta ascolterà. Ci vogliono circa 10 minuti, una volta sola.", "The app looks for the Eco button signal among those the car exchanges by itself. It will ask you to press the button several times, and listen each time. It takes about 10 minutes, only once."), Modifier.padding(bottom = 20.dp), palette.secondary, style = Small)
+        Text(if (busy) tr("Sto ascoltando. Non toccare niente: tasti, luci, clima, volante e pedali restano fermi.", "Listening. Don't touch anything: leave buttons, lights, climate, steering wheel and pedals alone.") else instruction(step), color = palette.primary, style = Body)
+        if (busy) Progress(done)
+        // Prima passo per passo, poi quanto manca alla fine della prova.
+        else if (step in 1 until ENOUGH) Progress(step / ENOUGH.toFloat())
         problem?.let { Text(it, Modifier.padding(top = 20.dp), palette.alert, style = Small) }
-        Text(tr("L'app ascolta i messaggi che le centraline si scambiano già da sole, senza dare comandi all'auto.", "The app listens to messages the control units already exchange, without giving the car any command."), Modifier.padding(top = 20.dp), palette.secondary, style = Small)
+        Text(tr("L'app ascolta soltanto: non dà nessun comando all'auto.", "The app only listens: it gives the car no command."), Modifier.padding(top = 20.dp), palette.secondary, style = Small)
     }
 }

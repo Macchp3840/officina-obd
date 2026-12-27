@@ -23,6 +23,16 @@ class FakeCar(var rpmFixed: Int? = null, private val off: Boolean = false, priva
     var missing = emptySet<Int>()
     var speedFixed: Int? = null
     var refuseClear = false
+    /** Pressione del collettore fissa, come quella falsa vista su un'auto vera. */
+    var manifoldFixed: Int? = null
+    /** Risposta alla 2401 in mbar; null = la centralina non la conosce. */
+    var turbo: Int? = null
+    /** Le altre centraline: indirizzo di risposta e messaggi, già divisi in frame. */
+    var units = mapOf("760" to "760075902FF5101008A\r", "772" to "772037F1911\r")
+    /** L'adattatore risponde ma non si azzera. */
+    var ignoreReset = false
+    /** Ogni comando arrivato all'auto, con l'indirizzo a cui era diretto. */
+    val asked = mutableListOf<String>()
     private val pending = ArrayDeque<Byte>()
     private val start = System.nanoTime()
     var cleared = false
@@ -57,7 +67,7 @@ class FakeCar(var rpmFixed: Int? = null, private val off: Boolean = false, priva
         }
     }
 
-    private fun reset() { filter = ""; header = "7DF"; raw = false }
+    private fun reset() { if (!ignoreReset) { filter = ""; header = "7DF"; raw = false } }
 
     private fun say(text: String) = synchronized(pending) { text.forEach { pending += it.code.toByte() } }
 
@@ -85,7 +95,7 @@ class FakeCar(var rpmFixed: Int? = null, private val off: Boolean = false, priva
     private fun value(pid: Int): String? = if (pid in missing) null else when (pid) {
         0x04 -> one(wave(20.0, 90.0, 9.0) * 2.55)
         0x05 -> one(88.0 + 40)
-        0x0B -> one(wave(98.0, 230.0, 9.0))
+        0x0B -> one(manifoldFixed?.toDouble() ?: wave(98.0, 230.0, 9.0))
         0x0C -> two((rpmFixed?.toDouble() ?: wave(850.0, 3400.0, 9.0)) * 4)
         0x0D -> one(speedFixed?.toDouble() ?: if (rpmFixed == 0) 0.0 else wave(0.0, 95.0, 20.0))
         0x0F -> one(31.0 + 40)
@@ -110,6 +120,7 @@ class FakeCar(var rpmFixed: Int? = null, private val off: Boolean = false, priva
     }
 
     private fun reply(cmd: String): String = when {
+        !cmd.startsWith("AT") && false.also { asked += "$header $cmd" } -> null
         cmd == refuse -> "?"
         restart -> "\r\rLV RESET".also { restart = false; reset() }
         cmd == "ATZ" -> "\r\rELM327 v1.5".also { reset() }
@@ -119,12 +130,14 @@ class FakeCar(var rpmFixed: Int? = null, private val off: Boolean = false, priva
         cmd.startsWith("ATCF") -> "OK".also { filter = cmd.substring(4, 5) }
         cmd.startsWith("ATCRA") -> "OK".also { filter = cmd.drop(5) }
         cmd == "ATAR" -> "OK".also { filter = "" }
+        cmd == "1902AF" -> units[filter]?.takeIf { filter.toInt(16) == header.toInt(16) + 0x20 }
         filter.isNotEmpty() && !cmd.startsWith("AT") -> "NO DATA" // con un filtro rimasto acceso le risposte non arrivano
         cmd == "ATRV" -> if (rpmFixed == 0) "12.4V" else "14.1V"
         cmd.startsWith("AT") -> "OK".also { if (cmd[3] == 'P') protocol = cmd.last() else if (cmd.startsWith("ATSH")) header = cmd.drop(4) }
         off || protocol != (if (can29) '7' else '6') -> null
         // Solo le letture Renault vanno al motore, e solo quelle: così i test scoprono un indirizzo sbagliato.
         cmd.startsWith("22") != (header == "7E0") -> null
+        cmd == "222401" -> turbo?.let { frame("622401%04X".format(it)) } ?: "7E8037F2231"
         cmd == "222809" -> frame("622809" + two((if (rpmFixed == 0) 0.0 else wave(5.0, 32.0, 9.0)) * 100))
         cmd == "0902" -> vin?.let { v -> long("490201" + v.map { "%02X".format(it.code) }.joinToString("")) }
         cmd == "03" -> if (cleared) frame("4300") else

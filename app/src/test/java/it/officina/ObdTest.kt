@@ -82,7 +82,7 @@ class ObdTest {
 
     @Test fun `verso l'auto escono solo letture e la cancellazione`() {
         // Attuatori, configurazione, accesso protetto, riprogrammazione, riavvio centraline, frame liberi.
-        for (cmd in listOf("0104", "020400", "222806", "2F1234", "2E1234", "3101", "2701", "3400", "1101", "1003", "08", "0100;04", "04 ", "ATSH7E1", "ATSH745", "ATSP0", "ATTP8", "222802", "22F190", "22280", "100322", "0904", "ATMA", "", "0101\r04"))
+        for (cmd in listOf("0104", "020400", "222806", "2F1234", "2E1234", "3101", "2701", "3400", "1101", "1003", "08", "0100;04", "04 ", "ATSH7E1", "ATSH74B", "ATSP0", "ATTP8", "222802", "22F190", "22280", "100322", "0904", "1902FF", "190209", "1902AF", "14FFFFFF", "10C0", "ATFCSH7E0", "ATMA", "", "0101\r04"))
             assertThrows(cmd, IllegalArgumentException::class.java) { elm.send(cmd) }
     }
 
@@ -117,7 +117,7 @@ class ObdTest {
         assertTrue(r.lampOn)
         assertEquals(4, r.faultCount)
         assertEquals(4210, r.kmSinceClear)
-        assertEquals(listOf("Sensori gas di scarico"), r.monitors.filter { !it.ready }.map { it.name })
+        assertEquals(listOf("Sensori dei gas di scarico"), r.monitors.filter { !it.ready }.map { it.name })
         assertTrue(r.monitors.any { it.name == "Filtro antiparticolato (FAP)" && it.ready })
     }
 
@@ -233,16 +233,169 @@ class ObdTest {
     }
 
     @Test fun `gasolio iniettato solo su Renault e poi si torna a parlare a tutte`() {
-        elm.findInjection()
+        elm.findRenault(elm.makeCode(), fuel = true)
         assertTrue(elm.injection)
         assertTrue(elm.read(SENSOR_BY_PID.getValue(INJECTED))!! in 5.0..32.0)
         assertEquals(88.0, elm.read(SENSOR_BY_PID.getValue(COOLANT))!!, 0.01) // la finta auto tace se l'indirizzo è sbagliato
 
         val other = FakeCar(vin = "WVW" + "0".repeat(14))
-        val e = Elm327(other.input, other.output).apply { init(); findCar(); findInjection() }
+        val e = Elm327(other.input, other.output).apply { init(); findCar(); findRenault(makeCode(), fuel = true) }
         assertTrue(!e.injection)
         val unknown = FakeCar(vin = null)
-        assertTrue(Elm327(unknown.input, unknown.output).apply { init(); findCar(); findInjection() }.injection)
+        assertTrue(Elm327(unknown.input, unknown.output).apply { init(); findCar(); findRenault(makeCode(), fuel = true) }.injection)
+    }
+
+    @Test fun `turbo vero dalla lettura Renault, mai un numero impossibile`() {
+        fake.manifoldFixed = 50 // visto su un'auto vera: darebbe un turbo di -0,51 bar
+        elm.findRenault("VF1", fuel = true)
+        assertTrue(!elm.pressure)
+        assertTrue(elm.falseManifold(setOf(MANIFOLD)))
+
+        fake.turbo = 1850
+        elm.findRenault("VF1", fuel = true)
+        assertTrue(elm.pressure)
+        assertEquals(185.0, elm.read(SENSOR_BY_PID.getValue(MANIFOLD))!!, 0.01)
+        assertEquals(0.85, boost(mapOf(MANIFOLD to 185.0, BAROMETER to 100.0))!!, 0.001)
+        for (absurd in listOf(0, 501, 5000, 65535)) {
+            fake.turbo = absurd
+            assertNull("$absurd mbar", elm.read(SENSOR_BY_PID.getValue(MANIFOLD)))
+        }
+        fake.manifoldFixed = null
+        assertTrue(!elm.falseManifold(setOf(MANIFOLD)))
+        assertTrue(!elm.falseManifold(emptySet()))
+
+        val other = FakeCar(vin = "WVW" + "0".repeat(14)).apply { turbo = 1850 }
+        val e = Elm327(other.input, other.output).apply { init(); findCar(); findRenault(makeCode(), fuel = true) }
+        assertTrue(!e.pressure)
+        assertTrue(other.asked.none { " 22" in it })
+    }
+
+    @Test fun `guasti delle altre centraline, una domanda a testa`() {
+        fake.rpmFixed = 0
+        // Il servosterzo risponde in più pezzi: C1234 confermato, U0100 in attesa, il terzo solo già visto in passato.
+        fake.units += "762" to "762100F5902FF523412\r7622108C1000004C1\r76222010120AAAAAAAA\r"
+        val steps = mutableListOf<Int>()
+        val r = elm.readUnits("VF1") { steps += it }
+        assertEquals(UNITS.indices.toList(), steps)
+        fun of(reply: String) = r.single { it.unit.reply == reply }
+        assertEquals(listOf("C1101-00" to true), of("760").faults!!.map { it.first.code to it.second })
+        assertEquals(listOf("C1234-12" to true, "U0100-00" to false), of("762").faults!!.map { it.first.code to it.second })
+        assertEquals(listOf(Reply.Complete, Reply.Refused, Reply.Silent), listOf("760", "772", "765").map { of(it).reply })
+
+        assertEquals(UNITS.map { "${it.ask} 1902AF" }, fake.asked.filter { !it.startsWith("7DF") && !it.startsWith("7E0") })
+        // Dopo si torna a parlare al motore, e la cancellazione resta l'unica scrittura.
+        assertEquals(4, elm.readFaults().confirmed!!.size)
+        assertTrue(!fake.cleared)
+    }
+
+    @Test fun `una risposta a metà non rassicura mai`() {
+        fake.rpmFixed = 0
+        for (reply in listOf(
+            "77210535902FF910101\r772210910202099103\r", // manca il resto dell'elenco
+            "772037F1978\r", // sto ancora lavorando
+            "772035902FF\rBUFFER FULL\r",
+            "772075902FF910101\r", // un guasto senza il suo stato
+            "7720\r<RX ERROR\r",
+        )) {
+            fake.units = mapOf("772" to reply)
+            assertEquals(reply, Reply.Partial, elm.readUnits("VF1").single { it.unit.reply == "772" }.reply)
+        }
+        fake.units = mapOf("772" to "772035902FF\r")
+        assertEquals(Reply.Complete, elm.readUnits("VF1").single { it.unit.reply == "772" }.reply)
+    }
+
+    @Test fun `dopo le altre centraline si torna al motore anche se l'adattatore non si azzera`() {
+        fake.rpmFixed = 0
+        fake.ignoreReset = true
+        elm.readUnits("VF1")
+        assertEquals(88.0, elm.read(SENSOR_BY_PID.getValue(COOLANT))!!, 0.01)
+        assertEquals(4, elm.readFaults().confirmed!!.size)
+    }
+
+    @Test fun `un saluto spezzato dell'adattatore ferma tutto`() {
+        // Riavviato dopo aver scelto l'indirizzo: quello che segue andrebbe a tutte le centraline.
+        val sent = mutableListOf<String>()
+        var pending = ""
+        val input = object : InputStream() {
+            override fun available() = pending.length
+            override fun read() = pending[0].code.also { pending = pending.drop(1) }
+        }
+        val output = object : java.io.OutputStream() {
+            var line = ""
+            override fun write(b: Int) {
+                if (b != 13) { line += b.toChar(); return }
+                sent += line
+                pending += if (line == "ATZ") "ELM327 v1.5\r\r>" else "OK\r\r>"
+                line = ""
+            }
+        }
+        val e = Elm327(input, output).apply { init(); set("ATSH744") }
+        pending = "ELM327 v1."
+        assertThrows(IOException::class.java) { e.send("0100") }
+        assertEquals("ATSH744", sent.last())
+    }
+
+    @Test fun `la cancellazione non finisce mai a un'altra centralina`() {
+        fake.rpmFixed = 0
+        elm.set("ATSH740")
+        assertNull(elm.clearFaults())
+        assertEquals(listOf("7DF 04"), fake.asked.filter { it.endsWith(" 04") })
+        // Una domanda alle altre centraline chiede sempre a chi, e non può portarsi dietro un altro comando.
+        assertThrows(IllegalArgumentException::class.java) { elm.send("04", unit = "740") }
+        assertThrows(IllegalArgumentException::class.java) { elm.send(UNIT_FAULTS) }
+        assertThrows(IllegalArgumentException::class.java) { elm.send(UNIT_FAULTS, unit = "7E1") }
+    }
+
+    @Test fun `altre centraline mai a motore acceso, in movimento o su un'altra marca`() {
+        fun refused(why: String) {
+            assertTrue(assertThrows(IOException::class.java) { elm.readUnits("VF1") }.message!!.contains(why))
+            assertTrue(fake.asked.none { "1902" in it })
+        }
+        fake.rpmFixed = 800; refused("Spegni il motore")
+        fake.rpmFixed = 0; fake.speedFixed = 20; refused("movimento")
+        fake.speedFixed = 0; fake.missing = setOf(SPEED); refused("velocità")
+        fake.missing = setOf(RPM); refused("non risponde")
+        fake.missing = emptySet()
+        for (make in listOf(null, "WVW")) assertThrows(IllegalArgumentException::class.java) { elm.readUnits(make) }
+        val long = FakeCar(rpmFixed = 0, can29 = true)
+        assertTrue(!Elm327(long.input, long.output).apply { init(); findCar() }.hasUnits("VF1"))
+        fake.refuse = "ATFCSM1"
+        assertThrows(IOException::class.java) { elm.readUnits("VF1") }
+        assertTrue(fake.asked.none { "1902" in it })
+        assertEquals(88.0, elm.read(SENSOR_BY_PID.getValue(COOLANT))!!, 0.01)
+    }
+
+    @Test fun `senza telaio bastano le letture Renault del motore`() {
+        val car = FakeCar(rpmFixed = 0, vin = null)
+        val e = Elm327(car.input, car.output).apply { init(); findCar() }
+        assertTrue(!e.hasUnits(null))
+        e.findRenault(null, fuel = true)
+        assertTrue(e.hasUnits(null))
+        assertEquals(UNITS.size, e.readUnits(null).size)
+    }
+
+    @Test fun `del telaio si tiene solo la marca`() {
+        assertEquals("VF1", elm.makeCode())
+        assertEquals("Renault", makeName("VF1"))
+        assertNull(makeName("XXX"))
+        assertNull(FakeCar(vin = null).let { Elm327(it.input, it.output).apply { init(); findCar() }.makeCode() })
+    }
+
+    @Test fun `ogni dato ha la sua spiegazione nelle due lingue`() {
+        val it = SENSORS.map { about(it.pid) }
+        Locale.setDefault(Locale.UK)
+        val en = SENSORS.map { about(it.pid) }
+        for ((i, s) in SENSORS.withIndex()) assertTrue(s.name, it[i].length > 30 && en[i].length > 30 && it[i] != en[i])
+    }
+
+    @Test fun `la barra della prova Eco va solo avanti`() {
+        fake.rpmFixed = 0
+        for (ids in listOf(null, listOf("186", "65B"))) {
+            val seen = mutableListOf<Float>()
+            elm.snapshot(ids, 2, quietMs = 20, progress = { seen += it })
+            assertEquals(seen.sorted(), seen)
+            assertTrue(seen.first() == 0f && seen.last() in 0.5f..1f)
+        }
     }
 
     @Test fun `la prova guidata trova il tasto Eco e solo quello`() {

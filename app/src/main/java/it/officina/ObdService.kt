@@ -45,35 +45,35 @@ object Session {
     val values: StateFlow<Map<Int, Double>> get() = _values
     val recordingSince: StateFlow<Long?> get() = _recordingSince
     val readiness: StateFlow<Readiness?> get() = _readiness
-    /** Il guidatore dice di avere acceso il tasto Eco: finisce nel viaggio registrato. */
-    val eco: StateFlow<Boolean> get() = _eco
+    /** Tasto Eco acceso, segnato a mano o letto dall'auto; null = non si sa, e nel viaggio resta vuoto. */
+    val eco: StateFlow<Boolean?> get() = _eco
+    /** Le prime tre lettere del telaio dell'auto collegata (vedi [makeName]). */
+    val make: StateFlow<String?> get() = _make
 
     internal val _status = MutableStateFlow(Status.Off)
     internal val _error = MutableStateFlow<String?>(null)
     internal val _values = MutableStateFlow<Map<Int, Double>>(emptyMap())
     internal val _recordingSince = MutableStateFlow<Long?>(null)
     internal val _readiness = MutableStateFlow<Readiness?>(null)
-    internal val _eco = MutableStateFlow(false)
+    internal val _eco = MutableStateFlow<Boolean?>(null)
+    internal val _make = MutableStateFlow<String?>(null)
 
     /** Dove si legge il tasto Eco, se la prova guidata l'ha trovato. shortcut: uno solo, da legare al telaio se si usano più auto. */
     val ecoSignal: StateFlow<EcoSignal?> get() = _ecoSignal
     internal val _ecoSignal = MutableStateFlow<EcoSignal?>(null)
-    /** Falso se si legge dall'auto ma non si è sentita di recente. */
-    val ecoKnown: StateFlow<Boolean> get() = _ecoKnown
-    internal val _ecoKnown = MutableStateFlow(true)
-    @Volatile internal var ecoFailures = 0
+    /** Ascolti dell'Eco che hanno fatto cadere il collegamento: da [MAX_ECO_FAILURES] in poi si segna a mano. */
+    internal val ecoFailures = MutableStateFlow(0)
 
     /** null = dimentica: si torna a segnarla a mano. */
     fun setEcoSignal(context: Context, signal: EcoSignal?) {
         _ecoSignal.value = signal
-        ecoFailures = 0
+        _eco.value = null
+        ecoFailures.value = 0
         prefs(context).edit().putString("segnaleEco", signal?.toString()).apply()
     }
 
-    fun setEco(context: Context, on: Boolean) {
-        _eco.value = on
-        prefs(context).edit().putBoolean("eco", on).apply()
-    }
+    /** Vale solo per questo collegamento: ricordarlo farebbe segnare viaggi sbagliati. */
+    fun setEco(on: Boolean?) { _eco.value = on }
 
     internal val lock = Mutex() // un solo comando alla volta verso l'adattatore
     internal var elm: Elm327? = null
@@ -87,6 +87,8 @@ object Session {
 
     suspend fun loadReadiness(): Result<Readiness?> = ask { readReadiness() }.onSuccess { _readiness.value = it }
 }
+
+internal const val MAX_ECO_FAILURES = 2
 
 fun prefs(context: Context): SharedPreferences = context.getSharedPreferences("officina", Context.MODE_PRIVATE)
 
@@ -115,8 +117,8 @@ class ObdService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        Session.ecoFailures = 0
-        Session._eco.value = prefs(this).getBoolean("eco", false)
+        Session.ecoFailures.value = 0
+        Session._eco.value = null
         Session._ecoSignal.value = EcoSignal.parse(prefs(this).getString("segnaleEco", null))
     }
 
@@ -146,6 +148,7 @@ class ObdService : Service() {
         publish {
             alive = false
             Session.elm = null
+            Session._make.value = null
             Session._values.value = emptyMap()
             Session._readiness.value = null
             Session._status.value = Status.Off
@@ -189,7 +192,7 @@ class ObdService : Service() {
                 return
             } catch (e: IOException) {
                 currentCoroutineContext().ensureActive() // scollegato dall'utente: non è un errore
-                publish { Session.elm = null; Session._values.value = emptyMap() }
+                publish { Session.elm = null; Session._make.value = null; Session._values.value = emptyMap() }
                 runCatching { socket?.close() }
                 // Due ricollegamenti, ma solo se era già collegato: copre un salto del Bluetooth durante un viaggio.
                 val stop = reasonToStop()
@@ -243,17 +246,20 @@ class ObdService : Service() {
                 delay(2000)
                 continue
             }
-            val pids = found - Session.lock.withLock { elm.rescaled(found) }
             val readiness = Session.lock.withLock { insist { elm.readReadiness() } }
-            publish { Session._readiness.value = readiness }
+            val make = Session.lock.withLock { insist { elm.makeCode() } }
+            publish { Session._readiness.value = readiness; Session._make.value = make }
+            val rescaled = Session.lock.withLock { elm.rescaled(found) }
             val petrol = readiness?.diesel == false
-            if (readiness?.diesel == true && FUEL !in pids && injectionFailures < 2) try {
-                Session.lock.withLock { elm.findInjection() }
+            if (readiness?.diesel == true && injectionFailures < 2) try {
+                Session.lock.withLock { elm.findRenault(make, fuel = FUEL !in found) }
             } catch (e: IOException) {
                 injectionFailures++
                 throw e
             }
             val injection = elm.injection
+            val fake = readiness?.diesel == true && !elm.pressure && Session.lock.withLock { elm.falseManifold(found) }
+            val pids = found - rescaled - setOfNotNull(MANIFOLD.takeIf { fake }) + setOfNotNull(MANIFOLD.takeIf { elm.pressure })
             val read = SENSORS.filter { it.pid in pids || it.pid == BATTERY || it.pid == INJECTED && injection }
             sensors = SENSORS.filter {
                 it in read || it.pid == ECO || it.pid == BOOST && MANIFOLD in pids || it.pid == FUEL && (injection || petrol && MAF in pids)
@@ -264,7 +270,8 @@ class ObdService : Service() {
 
     /** Legge i sensori veloci a ogni giro e uno lento alla volta. Esce quando l'auto smette di rispondere. */
     private suspend fun readUntilSilent(elm: Elm327, read: List<Sensor>, petrol: Boolean) {
-        val (fast, slow) = read.partition { it.fast || it.pid == MAF && petrol }
+        // Le letture Renault vanno a un altro indirizzo: vicine tra loro, l'adattatore lo cambia due volte a giro e non quattro.
+        val (fast, slow) = read.sortedBy { it.pid == INJECTED || it.pid == MANIFOLD && elm.pressure }.partition { it.fast || it.pid == MAF && petrol }
         val made = listOf(BOOST, FUEL).filter { pid -> read.none { it.pid == pid } }.toSet()
         var turn = 0
         var lastEco = 0L
@@ -287,23 +294,23 @@ class ObdService : Service() {
                 heard = now
                 lastAnswer = now
                 publish { Session._status.value = Status.On }
-                Session._ecoKnown.value = Session.ecoSignal.value == null || now - lastEcoRead < 15_000
+                if (Session.ecoSignal.value != null && Session.ecoFailures.value < MAX_ECO_FAILURES && now - lastEcoRead > 15_000) Session.setEco(null)
                 writeRow(now)
                 val values = Session.values.value
                 // Giri non dichiarati = motore acceso: meglio restare collegati che tagliare un viaggio. A quadro spento l'auto tace e basta quello.
                 if (values[RPM] != 0.0 || (values[SPEED] ?: 0.0) > 0) lastRunning = now
                 if (reasonToStop() != null) return
-                Session.ecoSignal.value?.takeIf { elm.protocol == 6 && Session.ecoFailures < 2 && now - lastEco > 5000 }?.let { signal ->
+                Session.ecoSignal.value?.takeIf { elm.protocol == 6 && Session.ecoFailures.value < MAX_ECO_FAILURES && now - lastEco > 5000 }?.let { signal ->
                     lastEco = now
                     val on = try {
                         Session.lock.withLock { currentCoroutineContext().ensureActive(); elm.readEco(signal) }
                     } catch (e: IOException) {
-                        Session.ecoFailures++
+                        if (++Session.ecoFailures.value >= MAX_ECO_FAILURES) Session.setEco(null)
                         throw e
                     }
                     if (on != null) {
                         lastEcoRead = now
-                        Session.setEco(this, on)
+                        Session.setEco(on)
                     }
                 }
             } else if (now - heard > 5000) {
@@ -317,8 +324,8 @@ class ObdService : Service() {
 
     private fun writeRow(now: Long) = synchronized(tripLock) {
         try {
-            // Riconosciuta da sola ma non sentita di recente: meglio lasciarla vuota che sbagliare il confronto.
-            trip?.row(now - tripStart, if (Session.ecoKnown.value) Session.values.value + (ECO to if (Session.eco.value) 1.0 else 0.0) else Session.values.value)
+            val eco = Session.eco.value?.let { mapOf(ECO to if (it) 1.0 else 0.0) }.orEmpty() // se non si sa resta vuoto
+            trip?.row(now - tripStart, Session.values.value + eco)
         } catch (e: IOException) {
             stopTrip()
             publish { Session._error.value = tr("Registrazione fermata: non riesco a scrivere, forse la memoria del telefono è piena.", "Recording stopped: I can't write, the phone storage may be full.") }

@@ -51,10 +51,11 @@ private fun App() {
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var openTrip by rememberSaveable { mutableStateOf<String?>(null) }
     var ecoTest by rememberSaveable { mutableStateOf(false) }
+    var data by rememberSaveable { mutableStateOf(false) }
     val status by Session.status.collectAsState()
     val p = palette
 
-    BackHandler(enabled = tab != 0 || openTrip != null || ecoTest) { if (openTrip != null) openTrip = null else if (ecoTest) ecoTest = false else tab = 0 }
+    BackHandler(enabled = tab != 0 || openTrip != null || ecoTest || data) { if (openTrip != null) openTrip = null else if (ecoTest) ecoTest = false else if (data) data = false else tab = 0 }
 
     Column(Modifier.fillMaxSize().background(p.background).windowInsetsPadding(WindowInsets.safeDrawing)) {
         Box(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 20.dp)) {
@@ -63,8 +64,9 @@ private fun App() {
                 tab == TRIPS && trip != null -> TripScreen(File(trip)) { openTrip = null }
                 tab == TRIPS -> TripsScreen { openTrip = it.path }
                 status == Status.Off || status == Status.Connecting -> ConnectScreen(status == Status.Connecting)
-                tab == 0 && ecoTest -> EcoScreen { ecoTest = false }
-                tab == 0 -> LiveScreen(status, { tab = FAULTS }, { ecoTest = true })
+                tab == 0 && ecoTest -> EcoScreen { ecoTest = false; data = false }
+                tab == 0 && data -> DataScreen({ data = false }) { ecoTest = true }
+                tab == 0 -> LiveScreen(status, { tab = FAULTS }, { data = true })
                 tab == FAULTS -> FaultsScreen()
                 else -> ReadinessScreen()
             }
@@ -74,7 +76,7 @@ private fun App() {
             TABS.forEachIndexed { i, (name, icon) ->
                 val color = if (i == tab) p.primary else p.muted
                 Column(
-                    Modifier.weight(1f).selectable(i == tab, role = Role.Tab) { tab = i; openTrip = null; ecoTest = false }.padding(vertical = 8.dp),
+                    Modifier.weight(1f).selectable(i == tab, role = Role.Tab) { tab = i; openTrip = null; ecoTest = false; data = false }.padding(vertical = 8.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Icon(painterResource(icon), null, Modifier.size(20.dp), color)
