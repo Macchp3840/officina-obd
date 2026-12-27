@@ -1,0 +1,31 @@
+name: Did it work with your car? · Ha funzionato con la tua auto?
+description: A "no" helps as much as a "yes" · Un "no" aiuta quanto un "sì"
+title: "[car] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Leave out chassis number (VIN) and number plate, also in photos. · Non scrivere telaio e targa, nemmeno nelle foto.**
+  - type: input
+    id: car
+    attributes:
+      label: Car · Auto
+      description: Make, model, year, engine, fuel, country where it was first sold · Marca, modello, anno, motore, alimentazione, paese in cui è stata venduta nuova
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: What happened · Che cosa è successo
+      description: Exact message of the app, ignition only or engine running, what works (Live, Faults, Inspection, fuel, Eco) · Messaggio esatto dell'app, solo quadro o motore acceso, che cosa funziona
+    validations:
+      required: true
+  - type: input
+    id: adapter
+    attributes:
+      label: Adapter · Adattatore
+      description: Name, version it claims, price, does it work on other cars? · Nome, versione dichiarata, prezzo, funziona su altre auto?
+  - type: input
+    id: versions
+    attributes:
+      label: Officina and Android version · Versione di Officina e di Android

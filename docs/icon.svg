@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="18 18 72 72" width="120" height="120"><rect x="18" y="18" width="72" height="72" rx="16" fill="#1B1B1D"/>
+<path d="M28.02,71.00L34.95,67.00" stroke="#FFFFFF" stroke-width="3.4"/>
+<path d="M24.46,61.21L32.33,59.82" stroke="#FFFFFF" stroke-width="3.4"/>
+<path d="M24.46,50.79L32.33,52.18" stroke="#FFFFFF" stroke-width="3.4"/>
+<path d="M28.02,41.00L34.95,45.00" stroke="#FFFFFF" stroke-width="3.4"/>
+<path d="M34.72,33.02L39.86,39.15" stroke="#FFFFFF" stroke-width="3.4"/>
+<path d="M43.74,27.81L46.48,35.33" stroke="#FFFFFF" stroke-width="3.4"/>
+<path d="M54.00,26.00L54.00,34.00" stroke="#5A5A60" stroke-width="3.4"/>
+<path d="M64.26,27.81L61.52,35.33" stroke="#5A5A60" stroke-width="3.4"/>
+<path d="M73.28,33.02L68.14,39.15" stroke="#5A5A60" stroke-width="3.4"/>
+<path d="M79.98,41.00L73.05,45.00" stroke="#5A5A60" stroke-width="3.4"/>
+<path d="M83.54,50.79L75.67,52.18" stroke="#F5A623" stroke-width="3.4"/>
+<path d="M83.54,61.21L75.67,59.82" stroke="#F5A623" stroke-width="3.4"/>
+<path d="M79.98,71.00L73.05,67.00" stroke="#F5A623" stroke-width="3.4"/>
+<path d="M48.62,25.47L49.67,53.50L57.21,52.17Z" fill="#FFFFFF"/>
+</svg>

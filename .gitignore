@@ -1,0 +1,17 @@
+.gradle/
+build/
+local.properties
+.idea/
+*.iml
+.kotlin/
+
+# Mai nella repo: chiavi, APK, viaggi esportati, appunti personali
+*.jks
+*.keystore
+*.apk
+*.aab
+*.csv
+release.sh
+bozze/
+.claude/
+CLAUDE.md
